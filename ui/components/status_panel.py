@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QVBoxLayout, QWidget
 
 from ui.theme import PALETTE
@@ -54,6 +56,8 @@ class StatusPanelWidget(QFrame):
 
         self.activity_list = QListWidget()
         self.activity_list.setObjectName("ActivityList")
+        self.activity_list.setWordWrap(True)
+        self.activity_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         layout.addWidget(self.activity_list, stretch=1)
 
     def _make_status_row(self, parent_layout: QVBoxLayout, name: str, initial_value: str) -> QLabel:
@@ -107,8 +111,14 @@ class StatusPanelWidget(QFrame):
     def _insert_activity_item(self, entry: dict[str, Any], top: bool) -> None:
         category = entry.get("category", "SYSTEM")
         message = entry.get("message", "")
-        timestamp = str(entry.get("timestamp", ""))[-9:].strip()
-        prefix = f"[{timestamp}] " if timestamp else ""
+        raw_ts = str(entry.get("timestamp", "")).strip()
+        time_str = ""
+        if raw_ts:
+            try:
+                time_str = datetime.fromisoformat(raw_ts).astimezone().strftime("%H:%M:%S")
+            except ValueError:
+                time_str = raw_ts[11:19] if len(raw_ts) >= 19 else raw_ts
+        prefix = f"[{time_str}] " if time_str else ""
         item = QListWidgetItem(f"{prefix}{category}: {message}")
         if top:
             self.activity_list.insertItem(0, item)

@@ -63,13 +63,13 @@ def initialize_logging(log_file: Path, level: str = "INFO") -> logging.Logger:
     file_handler.setFormatter(formatter)
     file_handler.addFilter(redact_filter)
 
-    console_handler = logging.StreamHandler(stream=sys.stdout)
-    console_handler.setLevel(numeric_level)
-    console_handler.setFormatter(formatter)
-    console_handler.addFilter(redact_filter)
-
     logger.addHandler(file_handler)
-    logger.addHandler(console_handler)
+    if sys.stdout is not None:
+        console_handler = logging.StreamHandler(stream=sys.stdout)
+        console_handler.setLevel(numeric_level)
+        console_handler.setFormatter(formatter)
+        console_handler.addFilter(redact_filter)
+        logger.addHandler(console_handler)
     return logger
 
 

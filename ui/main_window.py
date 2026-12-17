@@ -111,6 +111,8 @@ class MainWindow(QMainWindow):
 
         self.header_status_badge = QLabel("INITIALIZING")
         self.header_status_badge.setObjectName("StatusBadge")
+        self.header_status_badge.setFixedHeight(28)
+        self.header_status_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.header_status_badge)
 
         self.header_settings_btn = QPushButton("Settings")
