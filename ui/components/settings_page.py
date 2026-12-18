@@ -1,11 +1,11 @@
-"""Functional Settings view for ORBIT AI."""
+"""Functional Settings view for ORBIT AI including Voice Settings (Part 3)."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -14,19 +14,27 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
+    QScrollArea,
+    QSlider,
     QVBoxLayout,
     QWidget,
 )
 
+from services.audio_manager import AudioDeviceInfo, MicrophoneTestResult
+from services.text_to_speech import VoiceInfo
 from ui.theme import PALETTE, THEMES
 
 
 class SettingsPageWidget(QWidget):
-    """Interactive settings page persisting non-sensitive preferences via AppController."""
+    """Interactive settings page persisting non-sensitive interface & voice preferences."""
 
     settings_changed = Signal(dict)
     clear_history_requested = Signal()
     open_data_folder_requested = Signal()
+    test_voice_requested = Signal()
+    test_microphone_requested = Signal()
+    refresh_devices_requested = Signal()
+    download_model_requested = Signal()
 
     def __init__(self, public_settings: dict[str, Any], parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -34,22 +42,33 @@ class SettingsPageWidget(QWidget):
         self._build_ui(public_settings)
 
     def _build_ui(self, public_settings: dict[str, Any]) -> None:
-        layout = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        outer.addWidget(scroll)
+
+        container = QWidget()
+        layout = QVBoxLayout(container)
         layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(14)
 
-        title = QLabel("APPLICATION SETTINGS & PREFERENCES")
+        title = QLabel("APPLICATION SETTINGS & VOICE PREFERENCES")
         title.setObjectName("SectionHeader")
         layout.addWidget(title)
 
-        # Preferences Card
+        # 1. Interface Preferences Card
         pref_card = QFrame()
         pref_card.setObjectName("PanelCard")
         pref_layout = QVBoxLayout(pref_card)
         pref_layout.setContentsMargins(16, 14, 16, 14)
         pref_layout.setSpacing(12)
 
-        # Theme selection
+        pref_heading = QLabel("GENERAL & INTERFACE")
+        pref_heading.setObjectName("SectionHeader")
+        pref_layout.addWidget(pref_heading)
+
         theme_row = QHBoxLayout()
         theme_label = QLabel("Interface Theme")
         theme_label.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600;")
@@ -62,21 +81,18 @@ class SettingsPageWidget(QWidget):
         theme_row.addWidget(self.theme_combo)
         pref_layout.addLayout(theme_row)
 
-        # Startup toggle
         self.startup_checkbox = QCheckBox("Launch ORBIT AI automatically when Windows starts")
         self.startup_checkbox.toggled.connect(
             lambda checked: self._emit_update({"launch_on_startup": checked})
         )
         pref_layout.addWidget(self.startup_checkbox)
 
-        # Sound effects toggle
         self.sound_checkbox = QCheckBox("Enable subtle UI sound effects")
         self.sound_checkbox.toggled.connect(
             lambda checked: self._emit_update({"sound_effects_enabled": checked})
         )
         pref_layout.addWidget(self.sound_checkbox)
 
-        # Animation toggle
         self.animations_checkbox = QCheckBox("Enable AI Core && interface animations")
         self.animations_checkbox.toggled.connect(
             lambda checked: self._emit_update({"animations_enabled": checked})
@@ -85,7 +101,131 @@ class SettingsPageWidget(QWidget):
 
         layout.addWidget(pref_card)
 
-        # Storage & Diagnostics Card
+        # 2. Voice Settings Card (Part 3)
+        voice_card = QFrame()
+        voice_card.setObjectName("PanelCard")
+        voice_layout = QVBoxLayout(voice_card)
+        voice_layout.setContentsMargins(16, 14, 16, 14)
+        voice_layout.setSpacing(12)
+
+        voice_heading = QLabel("VOICE SETTINGS")
+        voice_heading.setObjectName("SectionHeader")
+        voice_layout.addWidget(voice_heading)
+
+        self.voice_input_checkbox = QCheckBox("Enable Voice Input (Microphone Speech-to-Text)")
+        self.voice_input_checkbox.toggled.connect(
+            lambda checked: self._emit_update({"voice_input_enabled": checked})
+        )
+        voice_layout.addWidget(self.voice_input_checkbox)
+
+        self.voice_output_checkbox = QCheckBox("Enable Voice Responses (Text-to-Speech)")
+        self.voice_output_checkbox.toggled.connect(
+            lambda checked: self._emit_update({"voice_output_enabled": checked})
+        )
+        voice_layout.addWidget(self.voice_output_checkbox)
+
+        # STT Provider & Offline Model Status
+        stt_row = QHBoxLayout()
+        stt_label = QLabel("Speech Recognition Engine")
+        stt_label.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600;")
+        self.stt_provider_combo = QComboBox()
+        self.stt_provider_combo.addItem("Offline (Vosk)", userData="offline_vosk")
+        self.stt_provider_combo.addItem("Online (Google Speech)", userData="online_google")
+        self.stt_provider_combo.currentIndexChanged.connect(self._on_stt_provider_changed)
+        stt_row.addWidget(stt_label)
+        stt_row.addStretch(1)
+        stt_row.addWidget(self.stt_provider_combo)
+        voice_layout.addLayout(stt_row)
+
+        model_row = QHBoxLayout()
+        self.offline_model_status = QLabel("Offline Vosk Model: Checking...")
+        self.offline_model_status.setObjectName("SecondaryText")
+        self.download_model_btn = QPushButton("Download Offline Model (~40 MB)")
+        self.download_model_btn.setObjectName("SecondaryIconButton")
+        self.download_model_btn.clicked.connect(self.download_model_requested.emit)
+        model_row.addWidget(self.offline_model_status, stretch=1)
+        model_row.addWidget(self.download_model_btn)
+        voice_layout.addLayout(model_row)
+
+        # Microphone selection
+        mic_row = QHBoxLayout()
+        mic_label = QLabel("Microphone Device")
+        mic_label.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600;")
+        self.mic_combo = QComboBox()
+        self.mic_combo.currentIndexChanged.connect(self._on_mic_changed)
+        self.refresh_devices_btn = QPushButton("Refresh")
+        self.refresh_devices_btn.setObjectName("SecondaryIconButton")
+        self.refresh_devices_btn.clicked.connect(self.refresh_devices_requested.emit)
+        mic_row.addWidget(mic_label)
+        mic_row.addStretch(1)
+        mic_row.addWidget(self.mic_combo)
+        mic_row.addWidget(self.refresh_devices_btn)
+        voice_layout.addLayout(mic_row)
+
+        # TTS Voice selection
+        tts_row = QHBoxLayout()
+        tts_label = QLabel("ORBIT Voice")
+        tts_label.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600;")
+        self.voice_combo = QComboBox()
+        self.voice_combo.currentIndexChanged.connect(self._on_voice_changed)
+        tts_row.addWidget(tts_label)
+        tts_row.addStretch(1)
+        tts_row.addWidget(self.voice_combo)
+        voice_layout.addLayout(tts_row)
+
+        # Speech Speed slider (0.5x to 2.0x -> 50..200)
+        speed_row = QHBoxLayout()
+        speed_lbl = QLabel("Speech Speed")
+        speed_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600; min-width: 140px;")
+        self.speed_slider = QSlider(Qt.Orientation.Horizontal)
+        self.speed_slider.setRange(50, 200)
+        self.speed_slider.setSingleStep(5)
+        self.speed_value_label = QLabel("1.00x")
+        self.speed_value_label.setStyleSheet(f"color: {PALETTE['cyan']}; font-weight: 600; min-width: 48px;")
+        self.speed_slider.valueChanged.connect(self._on_speed_preview)
+        self.speed_slider.sliderReleased.connect(self._commit_speed)
+        speed_row.addWidget(speed_lbl)
+        speed_row.addWidget(self.speed_slider, stretch=1)
+        speed_row.addWidget(self.speed_value_label)
+        voice_layout.addLayout(speed_row)
+
+        # Speech Volume slider (0% to 100%)
+        vol_row = QHBoxLayout()
+        vol_lbl = QLabel("Speech Volume")
+        vol_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600; min-width: 140px;")
+        self.volume_slider = QSlider(Qt.Orientation.Horizontal)
+        self.volume_slider.setRange(0, 100)
+        self.volume_value_label = QLabel("85%")
+        self.volume_value_label.setStyleSheet(f"color: {PALETTE['cyan']}; font-weight: 600; min-width: 48px;")
+        self.volume_slider.valueChanged.connect(self._on_volume_preview)
+        self.volume_slider.sliderReleased.connect(self._commit_volume)
+        vol_row.addWidget(vol_lbl)
+        vol_row.addWidget(self.volume_slider, stretch=1)
+        vol_row.addWidget(self.volume_value_label)
+        voice_layout.addLayout(vol_row)
+
+        # Test Voice & Test Microphone buttons
+        test_row = QHBoxLayout()
+        self.test_mic_btn = QPushButton("Test Microphone")
+        self.test_mic_btn.setObjectName("SecondaryIconButton")
+        self.test_mic_btn.clicked.connect(self._on_test_mic_clicked)
+
+        self.test_voice_btn = QPushButton("Test Voice")
+        self.test_voice_btn.setObjectName("PrimaryButton")
+        self.test_voice_btn.clicked.connect(self.test_voice_requested.emit)
+
+        self.voice_test_status = QLabel("Ready for hardware test.")
+        self.voice_test_status.setObjectName("SecondaryText")
+        self.voice_test_status.setWordWrap(True)
+
+        test_row.addWidget(self.test_mic_btn)
+        test_row.addWidget(self.test_voice_btn)
+        test_row.addWidget(self.voice_test_status, stretch=1)
+        voice_layout.addLayout(test_row)
+
+        layout.addWidget(voice_card)
+
+        # 3. Storage & Diagnostics Card
         info_card = QFrame()
         info_card.setObjectName("PanelCard")
         info_layout = QVBoxLayout(info_card)
@@ -109,8 +249,8 @@ class SettingsPageWidget(QWidget):
         )
         self._add_info_row(
             info_layout,
-            "Security & Credentials",
-            "Windows Credential Manager boundary ready (no plaintext secrets stored)",
+            "Privacy & Credentials",
+            "No background mic recording; audio stays local unless Online STT is explicitly selected.",
         )
 
         actions_row = QHBoxLayout()
@@ -130,6 +270,7 @@ class SettingsPageWidget(QWidget):
         layout.addWidget(info_card)
         layout.addStretch(1)
 
+        scroll.setWidget(container)
         self.sync_from_settings(public_settings)
 
     def _add_info_row(self, parent_layout: QVBoxLayout, label: str, value: str) -> QLabel:
@@ -144,6 +285,59 @@ class SettingsPageWidget(QWidget):
         parent_layout.addLayout(row)
         return v_lbl
 
+    def populate_audio_devices(self, devices: list[AudioDeviceInfo], selected_id: str) -> None:
+        """Populate microphone selection combo box from real system devices."""
+        self._loading = True
+        try:
+            self.mic_combo.clear()
+            self.mic_combo.addItem("System Default Microphone", userData="")
+            for dev in devices:
+                suffix = " (Default)" if dev.is_default else ""
+                self.mic_combo.addItem(f"{dev.name}{suffix}", userData=dev.name)
+            idx = self.mic_combo.findData(selected_id)
+            self.mic_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        finally:
+            self._loading = False
+
+    def populate_voices(self, voices: list[VoiceInfo], selected_name: str) -> None:
+        """Populate TTS voice selection combo box from installed Windows voices."""
+        self._loading = True
+        try:
+            self.voice_combo.clear()
+            self.voice_combo.addItem("System Default Voice", userData="")
+            for voice in voices:
+                self.voice_combo.addItem(f"{voice.name} ({voice.locale})", userData=voice.name)
+            idx = self.voice_combo.findData(selected_name)
+            self.voice_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        finally:
+            self._loading = False
+
+    def set_offline_model_status(self, available: bool) -> None:
+        if available:
+            self.offline_model_status.setText("Offline Vosk Model: Installed & Ready")
+            self.download_model_btn.setVisible(False)
+        else:
+            self.offline_model_status.setText(
+                "Offline Vosk Model: Not installed (download ~40 MB or use Online STT)"
+            )
+            self.download_model_btn.setVisible(True)
+            self.download_model_btn.setEnabled(True)
+
+    def set_model_download_progress(self, pct: int) -> None:
+        self.download_model_btn.setEnabled(False)
+        self.offline_model_status.setText(f"Downloading offline Vosk model... {pct}%")
+
+    def set_model_download_result(self, success: bool, message: str) -> None:
+        self.offline_model_status.setText(message)
+        self.download_model_btn.setVisible(not success)
+        self.download_model_btn.setEnabled(not success)
+
+    def set_mic_test_result(self, result: MicrophoneTestResult) -> None:
+        self.test_mic_btn.setEnabled(True)
+        color = PALETTE["cyan"] if result.success else PALETTE["warning"]
+        self.voice_test_status.setStyleSheet(f"color: {color}; font-size: 12px;")
+        self.voice_test_status.setText(result.message)
+
     def sync_from_settings(self, public_settings: dict[str, Any]) -> None:
         """Update control states from persisted settings without triggering feedback loops."""
         self._loading = True
@@ -152,22 +346,87 @@ class SettingsPageWidget(QWidget):
             idx = self.theme_combo.findData(target_theme)
             if idx >= 0:
                 self.theme_combo.setCurrentIndex(idx)
+
             self.startup_checkbox.setChecked(bool(public_settings.get("launch_on_startup", False)))
             self.sound_checkbox.setChecked(bool(public_settings.get("sound_effects_enabled", True)))
             self.animations_checkbox.setChecked(bool(public_settings.get("animations_enabled", True)))
+
+            self.voice_input_checkbox.setChecked(bool(public_settings.get("voice_input_enabled", True)))
+            self.voice_output_checkbox.setChecked(bool(public_settings.get("voice_output_enabled", True)))
+
+            provider = str(public_settings.get("stt_provider", "offline_vosk"))
+            p_idx = self.stt_provider_combo.findData(provider)
+            if p_idx >= 0:
+                self.stt_provider_combo.setCurrentIndex(p_idx)
+
+            rate = float(public_settings.get("speech_rate", 1.0))
+            self.speed_slider.setValue(int(round(rate * 100)))
+            self.speed_value_label.setText(f"{rate:.2f}x")
+
+            volume = float(public_settings.get("speech_volume", 0.85))
+            self.volume_slider.setValue(int(round(volume * 100)))
+            self.volume_value_label.setText(f"{int(round(volume * 100))}%")
+
+            mic_id = str(public_settings.get("microphone_device_id", ""))
+            m_idx = self.mic_combo.findData(mic_id)
+            if m_idx >= 0:
+                self.mic_combo.setCurrentIndex(m_idx)
+
+            voice_name = str(public_settings.get("voice_name", ""))
+            v_idx = self.voice_combo.findData(voice_name)
+            if v_idx >= 0:
+                self.voice_combo.setCurrentIndex(v_idx)
+
             self.version_label.setText(
-                f"{public_settings.get('app_name', 'ORBIT AI')} v{public_settings.get('version', '0.2.0')}"
+                f"{public_settings.get('app_name', 'ORBIT AI')} v{public_settings.get('version', '0.3.0')}"
             )
             self.data_dir_label.setText(str(Path(str(public_settings.get("data_dir", "")))))
         finally:
             self._loading = False
 
     def _on_theme_changed(self, index: int) -> None:
-        if self._loading:
-            return
-        theme_key = self.theme_combo.itemData(index)
-        if theme_key:
-            self._emit_update({"theme": str(theme_key)})
+        if not self._loading:
+            theme_key = self.theme_combo.itemData(index)
+            if theme_key:
+                self._emit_update({"theme": str(theme_key)})
+
+    def _on_stt_provider_changed(self, index: int) -> None:
+        if not self._loading:
+            provider = self.stt_provider_combo.itemData(index)
+            if provider:
+                self._emit_update({"stt_provider": str(provider)})
+
+    def _on_mic_changed(self, index: int) -> None:
+        if not self._loading:
+            device_id = self.mic_combo.itemData(index)
+            self._emit_update({"microphone_device_id": str(device_id or "")})
+
+    def _on_voice_changed(self, index: int) -> None:
+        if not self._loading:
+            voice_name = self.voice_combo.itemData(index)
+            self._emit_update({"voice_name": str(voice_name or "")})
+
+    def _on_speed_preview(self, value: int) -> None:
+        self.speed_value_label.setText(f"{value / 100.0:.2f}x")
+        if not self._loading and not self.speed_slider.isSliderDown():
+            self._emit_update({"speech_rate": round(value / 100.0, 2)})
+
+    def _commit_speed(self) -> None:
+        self._emit_update({"speech_rate": round(self.speed_slider.value() / 100.0, 2)})
+
+    def _on_volume_preview(self, value: int) -> None:
+        self.volume_value_label.setText(f"{value}%")
+        if not self._loading and not self.volume_slider.isSliderDown():
+            self._emit_update({"speech_volume": round(value / 100.0, 2)})
+
+    def _commit_volume(self) -> None:
+        self._emit_update({"speech_volume": round(self.volume_slider.value() / 100.0, 2)})
+
+    def _on_test_mic_clicked(self) -> None:
+        self.test_mic_btn.setEnabled(False)
+        self.voice_test_status.setStyleSheet(f"color: {PALETTE['cyan']}; font-size: 12px;")
+        self.voice_test_status.setText("Listening for 1.5s to verify microphone input...")
+        self.test_microphone_requested.emit()
 
     def _emit_update(self, payload: dict[str, Any]) -> None:
         if not self._loading:

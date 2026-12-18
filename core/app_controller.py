@@ -8,7 +8,7 @@ from typing import Any, Protocol
 
 from PySide6.QtCore import QTimer
 
-from config.settings import AVAILABLE_THEMES, AppSettings
+from config.settings import AVAILABLE_STT_PROVIDERS, AVAILABLE_THEMES, AppSettings
 from core.event_manager import EventManager
 from core.state import STATE_METADATA, AppState
 from database.db_manager import DatabaseError, DatabaseManager
@@ -21,6 +21,7 @@ from services.quick_actions_service import (
     play_ui_sound,
 )
 from services.security_service import validate_user_input
+from services.voice_controller import VoiceController
 
 
 class ReasoningEngineBoundary(Protocol):
@@ -47,6 +48,7 @@ class AppController:
         event_manager: EventManager,
         quick_actions: QuickActionsService | None = None,
         startup_service: StartupPreferenceService | None = None,
+        voice_controller: VoiceController | None = None,
     ) -> None:
         self.settings = settings
         self.db_manager = db_manager
@@ -55,6 +57,7 @@ class AppController:
             screenshots_dir=settings.data_dir / "screenshots"
         )
         self.startup_service = startup_service or StartupPreferenceService()
+        self.voice_controller = voice_controller or VoiceController(settings=settings)
         self._logger = get_logger("controller")
         self._state = AppState.INITIALIZING
         self._status_message = STATE_METADATA[AppState.INITIALIZING].default_message
@@ -64,9 +67,20 @@ class AppController:
         self._idle_reset_timer.setSingleShot(True)
         self._idle_reset_timer.timeout.connect(self._return_to_idle_after_completion)
 
-        # Future module boundaries (unattached in Part 2).
-        self.voice_engine: VoiceEngineBoundary | None = None
+        # Connect Part 3 Voice Engine to Part 1 boundary; Part 4 reasoning remains unattached.
+        self.voice_engine: VoiceEngineBoundary | None = self.voice_controller
         self.reasoning_engine: ReasoningEngineBoundary | None = None
+        self._connect_voice_signals()
+
+    def _connect_voice_signals(self) -> None:
+        vc = self.voice_controller
+        vc.voice_status_changed.connect(self._on_voice_status_changed)
+        vc.level_updated.connect(self.events.voice_level_updated.emit)
+        vc.voice_mode_changed.connect(self.events.voice_mode_changed.emit)
+        vc.recognized_for_input.connect(self.events.voice_text_ready.emit)
+        vc.continuous_utterance_ready.connect(self.submit_command)
+        vc.activity_requested.connect(self._on_voice_activity)
+        vc.notification_requested.connect(self.events.notification_raised.emit)
 
     @property
     def state(self) -> AppState:
@@ -105,7 +119,7 @@ class AppController:
                 message=f"{self.settings.app_name} v{self.settings.version} initialized successfully.",
                 state=AppState.IDLE.value,
             )
-            self.set_state(AppState.IDLE, "System online. Part 2 UI active.")
+            self.set_state(AppState.IDLE, "System online. Part 3 Voice Interface active.")
             self.refresh_system_health()
             self.events.startup_completed.emit()
         except (DatabaseError, OSError) as exc:
@@ -123,6 +137,13 @@ class AppController:
             "launch_on_startup": str(self.settings.launch_on_startup).lower(),
             "sound_effects_enabled": str(self.settings.sound_effects_enabled).lower(),
             "animations_enabled": str(self.settings.animations_enabled).lower(),
+            "voice_input_enabled": str(self.settings.voice_input_enabled).lower(),
+            "voice_output_enabled": str(self.settings.voice_output_enabled).lower(),
+            "voice_name": self.settings.voice_name,
+            "speech_rate": str(self.settings.speech_rate),
+            "speech_volume": str(self.settings.speech_volume),
+            "microphone_device_id": self.settings.microphone_device_id,
+            "stt_provider": self.settings.stt_provider,
             "log_level": self.settings.log_level,
             "ai_provider": self.settings.ai_provider.provider_name,
         }
@@ -143,6 +164,29 @@ class AppController:
             self.settings.sound_effects_enabled = persisted["sound_effects_enabled"].lower() == "true"
         if "animations_enabled" in persisted:
             self.settings.animations_enabled = persisted["animations_enabled"].lower() == "true"
+        if "voice_input_enabled" in persisted:
+            self.settings.voice_input_enabled = persisted["voice_input_enabled"].lower() == "true"
+        if "voice_output_enabled" in persisted:
+            self.settings.voice_output_enabled = persisted["voice_output_enabled"].lower() == "true"
+        if "voice_name" in persisted:
+            self.settings.voice_name = persisted["voice_name"]
+        if "speech_rate" in persisted:
+            try:
+                self.settings.speech_rate = max(0.5, min(2.0, float(persisted["speech_rate"])))
+            except ValueError:
+                pass
+        if "speech_volume" in persisted:
+            try:
+                self.settings.speech_volume = max(0.0, min(1.0, float(persisted["speech_volume"])))
+            except ValueError:
+                pass
+        if "microphone_device_id" in persisted:
+            self.settings.microphone_device_id = persisted["microphone_device_id"]
+        stt_provider = persisted.get("stt_provider")
+        if stt_provider in AVAILABLE_STT_PROVIDERS:
+            self.settings.stt_provider = stt_provider
+
+        self.voice_controller.apply_settings(self.settings)
         self.events.settings_updated.emit(self.settings.to_public_dict())
 
     def _record_activity(
@@ -197,7 +241,7 @@ class AppController:
                 reply = (
                     "Input recorded securely in local SQLite storage. "
                     "AI reasoning (Part 4) and desktop automation (Part 5) are not yet connected "
-                    "in this Part 2 interface build."
+                    "in this Part 3 voice interface build."
                 )
 
             orbit_ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -222,6 +266,8 @@ class AppController:
             )
             play_ui_sound(self.settings.sound_effects_enabled, "info")
             self.set_state(AppState.IDLE, "Ready for next command.")
+            if self.settings.voice_output_enabled and not self._shutting_down:
+                QTimer.singleShot(0, lambda text=reply: self._speak_if_active(text))
             return True
         except Exception as exc:
             self._logger.exception("Error handling command input")
@@ -229,22 +275,52 @@ class AppController:
             self.events.notification_raised.emit("ERROR", f"Failed to process input: {exc}")
             return False
 
-    def request_voice_input(self) -> None:
-        """Handle microphone placeholder action honestly without faking voice capture."""
-        if self.voice_engine is not None and self.voice_engine.is_available():
-            self.set_state(AppState.LISTENING, "Listening for voice input...")
-            return
+    def _speak_if_active(self, text: str) -> None:
+        if not self._shutting_down and self.settings.voice_output_enabled:
+            self.voice_controller.speak_response(text)
 
-        message = "Voice engine and wake-word detection are scheduled for Part 3."
-        self._logger.info("Voice input requested while voice engine unattached.")
+    def _on_voice_activity(self, level: str, category: str, message: str) -> None:
         if self.db_manager.is_initialized:
-            self._record_activity(
-                level="INFO",
-                category="VOICE",
-                message=message,
-                state=self._state.value,
-            )
-        self.events.notification_raised.emit("INFO", message)
+            self._record_activity(level=level, category=category, message=message, state=self._state.value)
+
+    def _on_voice_status_changed(self, phase: str, detail: str) -> None:
+        self._idle_reset_timer.stop()
+        self.events.voice_status_changed.emit(phase, detail)
+        if phase == "listening":
+            self.set_state(AppState.LISTENING, detail)
+        elif phase == "processing":
+            self.set_state(AppState.THINKING, detail)
+        elif phase == "speaking":
+            self.set_state(AppState.EXECUTING, detail)
+        elif phase == "completed":
+            self.set_state(AppState.COMPLETED, detail)
+            if not self.voice_controller.voice_mode_enabled:
+                self._idle_reset_timer.start(1200)
+        elif phase == "error":
+            self.set_state(AppState.ERROR, detail)
+            self._idle_reset_timer.start(2200)
+        else:
+            self.set_state(AppState.IDLE, detail)
+
+    def request_voice_input(self) -> None:
+        """Toggle explicit user-initiated microphone recording."""
+        self.voice_controller.toggle_listening()
+
+    def stop_voice_input(self) -> None:
+        """Stop active microphone capture and proceed to transcription."""
+        self.voice_controller.stop_listening()
+
+    def cancel_voice_input(self) -> None:
+        """Cancel active microphone recording immediately without transcribing."""
+        self.voice_controller.cancel_listening()
+
+    def stop_speaking(self) -> None:
+        """Stop active text-to-speech playback immediately."""
+        self.voice_controller.stop_speaking()
+
+    def set_voice_mode(self, enabled: bool) -> None:
+        """Enable or disable continuous voice conversation mode."""
+        self.voice_controller.set_voice_mode(enabled)
 
     def update_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
         """Validate, apply, and persist non-sensitive user preferences to SQLite."""
@@ -278,6 +354,44 @@ class AppController:
             self.settings.launch_on_startup = enabled
             self.db_manager.set_setting("launch_on_startup", str(enabled).lower())
 
+        if "voice_input_enabled" in updates:
+            enabled = bool(updates["voice_input_enabled"])
+            self.settings.voice_input_enabled = enabled
+            self.db_manager.set_setting("voice_input_enabled", str(enabled).lower())
+
+        if "voice_output_enabled" in updates:
+            enabled = bool(updates["voice_output_enabled"])
+            self.settings.voice_output_enabled = enabled
+            self.db_manager.set_setting("voice_output_enabled", str(enabled).lower())
+
+        if "voice_name" in updates:
+            voice_name = str(updates["voice_name"]).strip()
+            self.settings.voice_name = voice_name
+            self.db_manager.set_setting("voice_name", voice_name)
+
+        if "speech_rate" in updates:
+            rate = max(0.5, min(2.0, float(updates["speech_rate"])))
+            self.settings.speech_rate = rate
+            self.db_manager.set_setting("speech_rate", f"{rate:.2f}")
+
+        if "speech_volume" in updates:
+            volume = max(0.0, min(1.0, float(updates["speech_volume"])))
+            self.settings.speech_volume = volume
+            self.db_manager.set_setting("speech_volume", f"{volume:.2f}")
+
+        if "microphone_device_id" in updates:
+            device_id = str(updates["microphone_device_id"]).strip()
+            self.settings.microphone_device_id = device_id
+            self.db_manager.set_setting("microphone_device_id", device_id)
+
+        if "stt_provider" in updates:
+            provider = str(updates["stt_provider"]).strip()
+            if provider not in AVAILABLE_STT_PROVIDERS:
+                raise ValueError(f"Unsupported STT provider: {provider}")
+            self.settings.stt_provider = provider
+            self.db_manager.set_setting("stt_provider", provider)
+
+        self.voice_controller.apply_settings(self.settings)
         public = self.settings.to_public_dict()
         self._record_activity(
             level="INFO",
@@ -377,6 +491,7 @@ class AppController:
             return
         self._shutting_down = True
         self._idle_reset_timer.stop()
+        self.voice_controller.shutdown()
         self._logger.info("Shutting down %s controller...", self.settings.app_name)
         if self.db_manager.is_initialized:
             try:

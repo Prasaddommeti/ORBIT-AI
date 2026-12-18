@@ -31,6 +31,7 @@ from ui.components import (
     SettingsPageWidget,
     SidebarWidget,
     StatusPanelWidget,
+    VoiceVisualizerWidget,
 )
 from ui.theme import PALETTE, build_stylesheet
 
@@ -141,9 +142,13 @@ class MainWindow(QMainWindow):
         core_card.setObjectName("PanelCard")
         core_card_layout = QVBoxLayout(core_card)
         core_card_layout.setContentsMargins(10, 10, 10, 10)
+        core_card_layout.setSpacing(8)
         self.ai_core = AICoreWidget(core_card)
         self.ai_core.set_animations_enabled(self.controller.settings.animations_enabled)
-        core_card_layout.addWidget(self.ai_core)
+        self.voice_visualizer = VoiceVisualizerWidget(core_card)
+        self.voice_visualizer.set_animations_enabled(self.controller.settings.animations_enabled)
+        core_card_layout.addWidget(self.ai_core, stretch=1)
+        core_card_layout.addWidget(self.voice_visualizer)
 
         self.dashboard_conversation = ConversationPanelWidget("CONVERSATION PREVIEW", dashboard)
         self.dashboard_command = CommandInputWidget(dashboard)
@@ -212,19 +217,19 @@ class MainWindow(QMainWindow):
         layout.addWidget(title)
 
         subtitle = QLabel(
-            "ORBIT AI Part 2 provides the upgraded futuristic desktop interface, dashboard quick actions, "
-            "and persistent preferences. Upcoming integration modules:"
+            "ORBIT AI Part 3 integrates native voice intelligence (Speech-to-Text & Text-to-Speech). "
+            "Upcoming integration modules:"
         )
         subtitle.setObjectName("SecondaryText")
         subtitle.setWordWrap(True)
         layout.addWidget(subtitle)
 
         roadmap = [
-            ("Part 3 — Voice Engine & Wake Word", "Local microphone capture, wake word detection, and speech pipeline."),
             ("Part 4 — AI Reasoning Engine", "Pluggable LLM reasoning connected via Windows Credential Manager."),
             ("Part 5 — Windows Desktop Automation", "Approval-gated desktop automation with explicit confirmation."),
             ("Part 6 — Messaging Integrations", "Gmail, WhatsApp, and desktop notification connectors."),
             ("Part 7 — API Integration Hub", "Centralized external service connectors with secure credential storage."),
+            ("Part 8 — Memory & Personalization", "Context-aware long-term local preferences and workflows."),
         ]
         for heading, desc in roadmap:
             card = QFrame()
@@ -253,23 +258,33 @@ class MainWindow(QMainWindow):
         events.navigation_requested.connect(self.navigate_to)
 
         # User actions -> Controller
-        self.dashboard_command.command_submitted.connect(self.controller.submit_command)
-        self.dashboard_command.voice_requested.connect(self.controller.request_voice_input)
-        self.full_command.command_submitted.connect(self.controller.submit_command)
-        self.full_command.voice_requested.connect(self.controller.request_voice_input)
+        for cmd_bar in (self.dashboard_command, self.full_command):
+            cmd_bar.command_submitted.connect(self.controller.submit_command)
+            cmd_bar.voice_requested.connect(self.controller.request_voice_input)
+            cmd_bar.cancel_recording_requested.connect(self.controller.cancel_voice_input)
+            cmd_bar.stop_speaking_requested.connect(self.controller.stop_speaking)
+            cmd_bar.voice_mode_toggled.connect(self.controller.set_voice_mode)
 
         self.dashboard_conversation.clear_requested.connect(self.controller.clear_conversations)
         self.full_conversation.clear_requested.connect(self.controller.clear_conversations)
+        self.dashboard_conversation.stop_speaking_requested.connect(self.controller.stop_speaking)
+        self.full_conversation.stop_speaking_requested.connect(self.controller.stop_speaking)
         self.dashboard_quick_actions.action_triggered.connect(self._on_quick_action_triggered)
 
-        # Settings page -> Controller
+        # Settings page -> Controller & VoiceController
         self.settings_page.settings_changed.connect(self.controller.update_settings)
         self.settings_page.clear_history_requested.connect(self.controller.clear_conversations)
         self.settings_page.open_data_folder_requested.connect(
             lambda: self.controller.quick_actions.open_file_explorer(self.controller.settings.data_dir)
         )
+        self.settings_page.test_voice_requested.connect(self.controller.voice_controller.test_voice)
+        self.settings_page.test_microphone_requested.connect(self.controller.voice_controller.test_microphone)
+        self.settings_page.refresh_devices_requested.connect(self._refresh_voice_hardware_lists)
+        self.settings_page.download_model_requested.connect(
+            self.controller.voice_controller.download_offline_model
+        )
 
-        # Controller events -> UI panels
+        # Controller & Voice events -> UI panels
         events.state_changed.connect(self._on_state_changed)
         events.conversation_updated.connect(self._on_conversation_updated)
         events.conversation_cleared.connect(self._on_conversation_cleared)
@@ -277,7 +292,16 @@ class MainWindow(QMainWindow):
         events.notification_raised.connect(self._on_notification_raised)
         events.settings_updated.connect(self._on_settings_updated)
         events.system_health_updated.connect(self._on_system_health_updated)
+        events.voice_status_changed.connect(self._on_voice_status_changed)
+        events.voice_level_updated.connect(self.voice_visualizer.set_audio_level)
+        events.voice_mode_changed.connect(self._on_voice_mode_changed)
+        events.voice_text_ready.connect(self._on_voice_text_ready)
         events.startup_completed.connect(self.refresh_from_persistence)
+
+        vc = self.controller.voice_controller
+        vc.mic_test_finished.connect(self.settings_page.set_mic_test_result)
+        vc.model_download_progress.connect(self.settings_page.set_model_download_progress)
+        vc.model_download_finished.connect(self.settings_page.set_model_download_result)
 
     def _on_quick_action_triggered(self, action_id: str) -> None:
         result = self.controller.execute_quick_action(action_id)
@@ -310,14 +334,27 @@ class MainWindow(QMainWindow):
                 anim.start()
 
     def refresh_from_persistence(self) -> None:
-        """Hydrate conversation, activity, and settings panels from SQLite storage."""
+        """Hydrate conversation, activity, voice devices, and settings panels from SQLite."""
         activities, conversations = self.controller.load_initial_data()
         self.dashboard_activity.load_activities(activities)
         self.full_activity.load_activities(activities)
         self.dashboard_conversation.load_messages(conversations)
         self.full_conversation.load_messages(conversations)
+        self._refresh_voice_hardware_lists()
         self._on_settings_updated(self.controller.settings.to_public_dict())
         self._sync_status_widgets(self.controller.state, self.controller.status_message)
+
+    def _refresh_voice_hardware_lists(self) -> None:
+        vc = self.controller.voice_controller
+        self.settings_page.populate_audio_devices(
+            vc.list_microphones(),
+            self.controller.settings.microphone_device_id,
+        )
+        self.settings_page.populate_voices(
+            vc.list_voices(),
+            self.controller.settings.voice_name,
+        )
+        self.settings_page.set_offline_model_status(vc.is_offline_model_available())
 
     def _on_state_changed(self, state_value: str, message: str) -> None:
         state = AppState(state_value)
@@ -327,12 +364,42 @@ class MainWindow(QMainWindow):
         meta = STATE_METADATA[state]
         self.header_status_badge.setText(meta.label)
         self.ai_core.update_state(state, message)
-        is_thinking = state == AppState.THINKING
-        self.dashboard_conversation.set_thinking(is_thinking)
-        self.full_conversation.set_thinking(is_thinking)
+
+        if state == AppState.LISTENING:
+            banner_phase = "listening"
+        elif state == AppState.THINKING:
+            banner_phase = "processing"
+        elif state == AppState.EXECUTING and self.controller.voice_controller.is_speaking:
+            banner_phase = "speaking"
+        else:
+            banner_phase = "idle"
+        self.dashboard_conversation.set_activity_banner(banner_phase, message)
+        self.full_conversation.set_activity_banner(banner_phase, message)
+
         db_ready = self.controller.db_manager.is_initialized
         self.dashboard_activity.update_system_status(meta.label, db_ready)
         self.full_activity.update_system_status(meta.label, db_ready)
+
+    def _on_voice_status_changed(self, phase: str, detail: str) -> None:
+        self.voice_visualizer.set_voice_phase(phase, detail)
+        voice_enabled = self.controller.settings.voice_input_enabled
+        voice_mode = self.controller.voice_controller.voice_mode_enabled
+        self.dashboard_command.set_voice_phase(phase, voice_enabled, voice_mode)
+        self.full_command.set_voice_phase(phase, voice_enabled, voice_mode)
+
+    def _on_voice_mode_changed(self, enabled: bool) -> None:
+        phase = "listening" if self.controller.voice_controller.is_listening else "idle"
+        voice_enabled = self.controller.settings.voice_input_enabled
+        self.dashboard_command.set_voice_phase(phase, voice_enabled, enabled)
+        self.full_command.set_voice_phase(phase, voice_enabled, enabled)
+
+    def _on_voice_text_ready(self, text: str) -> None:
+        target = (
+            self.full_command
+            if self.stack.currentIndex() == self._section_indices.get("conversation")
+            else self.dashboard_command
+        )
+        target.set_recognized_text(text)
 
     def _on_conversation_updated(self, entry: dict[str, Any]) -> None:
         self.dashboard_conversation.append_message(entry)
@@ -355,7 +422,14 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(build_stylesheet(theme))
         animations_enabled = bool(public_settings.get("animations_enabled", True))
         self.ai_core.set_animations_enabled(animations_enabled)
+        self.voice_visualizer.set_animations_enabled(animations_enabled)
         self.settings_page.sync_from_settings(public_settings)
+
+        voice_enabled = bool(public_settings.get("voice_input_enabled", True))
+        voice_mode = self.controller.voice_controller.voice_mode_enabled
+        phase = "listening" if self.controller.voice_controller.is_listening else "idle"
+        self.dashboard_command.set_voice_phase(phase, voice_enabled, voice_mode)
+        self.full_command.set_voice_phase(phase, voice_enabled, voice_mode)
 
     def _on_system_health_updated(self, health: dict[str, Any]) -> None:
         self.dashboard_activity.update_system_health(health)
@@ -373,10 +447,11 @@ class MainWindow(QMainWindow):
         super().changeEvent(event)
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
-        """Ensure animation timers and controller shut down cleanly when window closes."""
+        """Ensure animation timers, voice workers, and controller shut down cleanly."""
         self._health_timer.stop()
         if self._page_transition is not None:
             self._page_transition.stop()
         self.ai_core.shutdown()
+        self.voice_visualizer.shutdown()
         self.controller.shutdown()
         super().closeEvent(event)

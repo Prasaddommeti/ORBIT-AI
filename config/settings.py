@@ -8,10 +8,11 @@ from pathlib import Path
 
 APP_NAME = "ORBIT AI"
 APP_TAGLINE = "Your AI. Your Desktop. Your Universe."
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.3.0"
 APP_IDENTIFIER = "OrbitAI.DesktopAssistant"
 DEFAULT_THEME = "dark_orbital"
 AVAILABLE_THEMES = ("dark_orbital", "midnight_cyan", "deep_cobalt")
+AVAILABLE_STT_PROVIDERS = ("offline_vosk", "online_google")
 VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 
 
@@ -52,11 +53,19 @@ class AppSettings:
     launch_on_startup: bool = False
     sound_effects_enabled: bool = True
     animations_enabled: bool = True
+    voice_input_enabled: bool = True
+    voice_output_enabled: bool = True
+    voice_name: str = ""
+    speech_rate: float = 1.0
+    speech_volume: float = 0.85
+    microphone_device_id: str = ""
+    stt_provider: str = "offline_vosk"
     single_instance_enabled: bool = True
     data_dir: Path = field(default_factory=get_default_data_dir)
     db_path: Path = field(init=False)
     log_dir: Path = field(init=False)
     log_file: Path = field(init=False)
+    models_dir: Path = field(init=False)
     log_level: str = "INFO"
     ai_provider: AIProviderConfig = field(default_factory=AIProviderConfig)
 
@@ -65,6 +74,12 @@ class AppSettings:
         self.db_path = self.data_dir / "data" / "orbit_ai.db"
         self.log_dir = self.data_dir / "logs"
         self.log_file = self.log_dir / "orbit_ai.log"
+        self.models_dir = self.data_dir / "models"
+
+        self.speech_rate = max(0.5, min(2.0, float(self.speech_rate)))
+        self.speech_volume = max(0.0, min(1.0, float(self.speech_volume)))
+        if self.stt_provider not in AVAILABLE_STT_PROVIDERS:
+            self.stt_provider = "offline_vosk"
 
         normalized_level = self.log_level.upper().strip()
         if normalized_level not in VALID_LOG_LEVELS:
@@ -76,8 +91,9 @@ class AppSettings:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.log_dir.mkdir(parents=True, exist_ok=True)
+        self.models_dir.mkdir(parents=True, exist_ok=True)
 
-    def to_public_dict(self) -> dict[str, str | bool]:
+    def to_public_dict(self) -> dict[str, str | bool | float]:
         """Return non-sensitive settings suitable for display or diagnostics."""
         return {
             "app_name": self.app_name,
@@ -86,10 +102,18 @@ class AppSettings:
             "launch_on_startup": self.launch_on_startup,
             "sound_effects_enabled": self.sound_effects_enabled,
             "animations_enabled": self.animations_enabled,
+            "voice_input_enabled": self.voice_input_enabled,
+            "voice_output_enabled": self.voice_output_enabled,
+            "voice_name": self.voice_name,
+            "speech_rate": self.speech_rate,
+            "speech_volume": self.speech_volume,
+            "microphone_device_id": self.microphone_device_id,
+            "stt_provider": self.stt_provider,
             "single_instance_enabled": self.single_instance_enabled,
             "data_dir": str(self.data_dir),
             "db_path": str(self.db_path),
             "log_dir": str(self.log_dir),
+            "models_dir": str(self.models_dir),
             "log_level": self.log_level,
             "ai_provider": self.ai_provider.provider_name,
         }

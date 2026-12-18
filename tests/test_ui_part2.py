@@ -74,10 +74,11 @@ def test_navigation_command_bar_and_conversation_clear(
             seen_indices.add(window.stack.currentIndex())
         assert len(seen_indices) == 5
 
-        # Verify command bar placeholder, clear button, and honest Part 3 mic button
+        # Verify command bar placeholder, clear button, and Part 3 voice controls
         cmd = window.dashboard_command
         assert cmd.input_field.placeholderText() == "Ask ORBIT anything or give a desktop command..."
-        assert "Coming in Part 3" in cmd.mic_button.text()
+        assert cmd.mic_button.text() == "Start Listening"
+        assert cmd.voice_mode_button.isCheckable() is True
         cmd.input_field.setText("Temporary draft")
         cmd.clear_button.click()
         assert cmd.input_field.text() == ""

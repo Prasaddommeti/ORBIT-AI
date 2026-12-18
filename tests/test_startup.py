@@ -49,9 +49,11 @@ def test_application_initializes_launches_and_closes_cleanly(
             window.navigate_to(section)
             qapp.processEvents()
 
-        # Verify voice placeholder stays honest (does not fake LISTENING)
+        # Verify voice input does not start when voice_input_enabled is False
+        controller.update_settings({"voice_input_enabled": False})
         controller.request_voice_input()
         assert controller.state == AppState.IDLE
+        controller.update_settings({"voice_input_enabled": True})
 
         # Verify command handling updates conversation and returns to IDLE
         handled = controller.submit_command("System check")

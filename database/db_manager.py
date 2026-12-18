@@ -80,9 +80,11 @@ class DatabaseManager:
 
             if current_version < 1:
                 self._apply_migration_v1(conn)
+                final_row = conn.execute("SELECT MAX(version) AS current_version FROM schema_migrations;").fetchone()
+                current_version = int(final_row["current_version"]) if final_row and final_row["current_version"] is not None else 1
 
         self._initialized = True
-        self._logger.info("SQLite database ready (schema v%s).", self.get_schema_version())
+        self._logger.info("SQLite database ready (schema v%s).", current_version)
 
     def _apply_migration_v1(self, conn: sqlite3.Connection) -> None:
         """Create initial Part 1 tables safely."""

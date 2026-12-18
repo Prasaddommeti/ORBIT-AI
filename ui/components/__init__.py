@@ -7,6 +7,7 @@ from ui.components.quick_actions import QuickActionsWidget
 from ui.components.settings_page import SettingsPageWidget
 from ui.components.sidebar import SidebarWidget
 from ui.components.status_panel import StatusPanelWidget
+from ui.components.voice_visualizer import VoiceVisualizerWidget
 
 __all__ = [
     "AICoreWidget",
@@ -16,4 +17,5 @@ __all__ = [
     "SettingsPageWidget",
     "SidebarWidget",
     "StatusPanelWidget",
+    "VoiceVisualizerWidget",
 ]

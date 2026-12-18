@@ -1,4 +1,4 @@
-"""Upgraded conversation panel with message styles, timestamps, clear confirmation, and thinking bar."""
+"""Upgraded conversation panel with timestamps, clear confirmation, and voice/thinking indicators."""
 
 from __future__ import annotations
 
@@ -36,6 +36,7 @@ class ConversationPanelWidget(QFrame):
     """Displays persistent conversation history between the user and ORBIT AI."""
 
     clear_requested = Signal()
+    stop_speaking_requested = Signal()
 
     def __init__(self, title: str = "CONVERSATION", parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -48,6 +49,12 @@ class ConversationPanelWidget(QFrame):
         header_row = QHBoxLayout()
         header = QLabel(title)
         header.setObjectName("SectionHeader")
+
+        self.stop_voice_button = QPushButton("Stop Voice")
+        self.stop_voice_button.setObjectName("DangerOutlineButton")
+        self.stop_voice_button.setVisible(False)
+        self.stop_voice_button.clicked.connect(self.stop_speaking_requested.emit)
+
         self.clear_button = QPushButton("Clear")
         self.clear_button.setObjectName("DangerOutlineButton")
         self.clear_button.setToolTip("Clear saved conversation history")
@@ -55,6 +62,7 @@ class ConversationPanelWidget(QFrame):
 
         header_row.addWidget(header)
         header_row.addStretch(1)
+        header_row.addWidget(self.stop_voice_button)
         header_row.addWidget(self.clear_button)
         layout.addLayout(header_row)
 
@@ -81,7 +89,25 @@ class ConversationPanelWidget(QFrame):
 
     def set_thinking(self, active: bool) -> None:
         """Show or hide the loading/thinking indicator."""
-        self.thinking_indicator.setVisible(active)
+        if active:
+            self.set_activity_banner("processing", "ORBIT AI is processing input...")
+        else:
+            self.set_activity_banner("idle", "")
+
+    def set_activity_banner(self, phase: str, text: str = "") -> None:
+        """Display listening, speech processing, or speaking status above the feed."""
+        if phase in {"listening", "processing", "speaking"}:
+            default_map = {
+                "listening": "Listening to microphone... Speak clearly.",
+                "processing": "Processing speech / input...",
+                "speaking": "ORBIT AI is speaking response...",
+            }
+            self.thinking_indicator.setText(text or default_map[phase])
+            self.thinking_indicator.setVisible(True)
+            self.stop_voice_button.setVisible(phase == "speaking")
+        else:
+            self.thinking_indicator.setVisible(False)
+            self.stop_voice_button.setVisible(False)
 
     def _confirm_clear(self) -> None:
         if not self._messages:
@@ -101,7 +127,7 @@ class ConversationPanelWidget(QFrame):
             f"""
             <div style="color:{PALETTE['text_secondary']}; padding:10px;">
                 <b style="color:{PALETTE['cyan']};">ORBIT AI</b><br/>
-                Welcome to ORBIT AI. Enter a message below to store conversation history in local SQLite
+                Welcome to ORBIT AI. Type a message or use Start Listening / Voice Mode below
                 (AI reasoning will connect in Part 4).
             </div>
             """
