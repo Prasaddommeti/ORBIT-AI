@@ -8,11 +8,12 @@ from pathlib import Path
 
 APP_NAME = "ORBIT AI"
 APP_TAGLINE = "Your AI. Your Desktop. Your Universe."
-APP_VERSION = "0.3.0"
+APP_VERSION = "0.4.0"
 APP_IDENTIFIER = "OrbitAI.DesktopAssistant"
 DEFAULT_THEME = "dark_orbital"
 AVAILABLE_THEMES = ("dark_orbital", "midnight_cyan", "deep_cobalt")
 AVAILABLE_STT_PROVIDERS = ("offline_vosk", "online_google")
+AVAILABLE_AI_PROVIDERS = ("unconfigured", "openai", "ollama")
 VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 
 
@@ -33,12 +34,19 @@ def get_default_data_dir() -> Path:
 
 @dataclass(slots=True)
 class AIProviderConfig:
-    """Non-secret configuration placeholder for future AI engine integration (Part 4)."""
+    """Non-secret configuration for ORBIT AI's hybrid reasoning engine (Part 4)."""
 
     provider_name: str = "unconfigured"
-    model_name: str = ""
-    endpoint_url: str = ""
-    credential_reference: str = ""  # Reference key for Windows Credential Manager; never a raw secret.
+    model_name: str = "gpt-4o-mini"
+    endpoint_url: str = "https://api.openai.com/v1"
+    credential_reference: str = "openai_api_key"  # Windows Credential Manager key; never a raw secret.
+    ollama_endpoint_url: str = "http://127.0.0.1:11434"
+    ollama_model: str = "llama3.2"
+    temperature: float = 0.7
+    max_tokens: int = 800
+    streaming_enabled: bool = True
+    memory_enabled: bool = True
+    ollama_fallback_enabled: bool = True
 
 
 @dataclass(slots=True)
@@ -116,6 +124,15 @@ class AppSettings:
             "models_dir": str(self.models_dir),
             "log_level": self.log_level,
             "ai_provider": self.ai_provider.provider_name,
+            "ai_model": self.ai_provider.model_name,
+            "ai_endpoint_url": self.ai_provider.endpoint_url,
+            "ai_ollama_endpoint_url": self.ai_provider.ollama_endpoint_url,
+            "ai_ollama_model": self.ai_provider.ollama_model,
+            "ai_temperature": self.ai_provider.temperature,
+            "ai_max_tokens": self.ai_provider.max_tokens,
+            "ai_streaming_enabled": self.ai_provider.streaming_enabled,
+            "ai_memory_enabled": self.ai_provider.memory_enabled,
+            "ai_ollama_fallback_enabled": self.ai_provider.ollama_fallback_enabled,
         }
 
 

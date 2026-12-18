@@ -27,6 +27,7 @@ from ui.components import (
     AICoreWidget,
     CommandInputWidget,
     ConversationPanelWidget,
+    MemoryManagerDialog,
     QuickActionsWidget,
     SettingsPageWidget,
     SidebarWidget,
@@ -62,6 +63,7 @@ class MainWindow(QMainWindow):
 
         self._build_ui(logo_path)
         self._connect_signals()
+        self.controller.set_approval_handler(self._confirm_tool_execution)
         self._health_timer.start()
 
     def _build_ui(self, logo_path: Path) -> None:
@@ -217,19 +219,19 @@ class MainWindow(QMainWindow):
         layout.addWidget(title)
 
         subtitle = QLabel(
-            "ORBIT AI Part 3 integrates native voice intelligence (Speech-to-Text & Text-to-Speech). "
-            "Upcoming integration modules:"
+            "ORBIT AI Part 4 provides hybrid AI reasoning, streaming responses, long-term memory, "
+            "and allow-listed tool execution. Upcoming integration modules:"
         )
         subtitle.setObjectName("SecondaryText")
         subtitle.setWordWrap(True)
         layout.addWidget(subtitle)
 
         roadmap = [
-            ("Part 4 — AI Reasoning Engine", "Pluggable LLM reasoning connected via Windows Credential Manager."),
-            ("Part 5 — Windows Desktop Automation", "Approval-gated desktop automation with explicit confirmation."),
+            ("Part 5 — Windows Desktop Automation", "Approval-gated UI, app, and workflow automation."),
             ("Part 6 — Messaging Integrations", "Gmail, WhatsApp, and desktop notification connectors."),
             ("Part 7 — API Integration Hub", "Centralized external service connectors with secure credential storage."),
-            ("Part 8 — Memory & Personalization", "Context-aware long-term local preferences and workflows."),
+            ("Part 8 — Advanced Personalization", "Adaptive long-term workflows and habit memory."),
+            ("Part 9 — Coding & Productivity Assistant", "Workspace-aware developer assistance."),
         ]
         for heading, desc in roadmap:
             card = QFrame()
@@ -263,15 +265,18 @@ class MainWindow(QMainWindow):
             cmd_bar.voice_requested.connect(self.controller.request_voice_input)
             cmd_bar.cancel_recording_requested.connect(self.controller.cancel_voice_input)
             cmd_bar.stop_speaking_requested.connect(self.controller.stop_speaking)
+            cmd_bar.cancel_ai_requested.connect(self.controller.cancel_ai_request)
             cmd_bar.voice_mode_toggled.connect(self.controller.set_voice_mode)
 
         self.dashboard_conversation.clear_requested.connect(self.controller.clear_conversations)
         self.full_conversation.clear_requested.connect(self.controller.clear_conversations)
         self.dashboard_conversation.stop_speaking_requested.connect(self.controller.stop_speaking)
         self.full_conversation.stop_speaking_requested.connect(self.controller.stop_speaking)
+        self.dashboard_conversation.cancel_ai_requested.connect(self.controller.cancel_ai_request)
+        self.full_conversation.cancel_ai_requested.connect(self.controller.cancel_ai_request)
         self.dashboard_quick_actions.action_triggered.connect(self._on_quick_action_triggered)
 
-        # Settings page -> Controller & VoiceController
+        # Settings page -> Controller, VoiceController, & AIEngine
         self.settings_page.settings_changed.connect(self.controller.update_settings)
         self.settings_page.clear_history_requested.connect(self.controller.clear_conversations)
         self.settings_page.open_data_folder_requested.connect(
@@ -283,11 +288,19 @@ class MainWindow(QMainWindow):
         self.settings_page.download_model_requested.connect(
             self.controller.voice_controller.download_offline_model
         )
+        self.settings_page.save_api_key_requested.connect(self._on_save_api_key)
+        self.settings_page.clear_api_key_requested.connect(self._on_clear_api_key)
+        self.settings_page.test_ai_connection_requested.connect(self._on_test_ai_connection)
+        self.settings_page.manage_memories_requested.connect(self._open_memory_manager)
 
-        # Controller & Voice events -> UI panels
+        # Controller, Voice, & AI events -> UI panels
         events.state_changed.connect(self._on_state_changed)
         events.conversation_updated.connect(self._on_conversation_updated)
         events.conversation_cleared.connect(self._on_conversation_cleared)
+        events.ai_stream_started.connect(self._on_ai_stream_started)
+        events.ai_stream_chunk.connect(self._on_ai_stream_chunk)
+        events.ai_stream_finished.connect(self._on_ai_stream_finished)
+        events.ai_stream_cancelled.connect(self._on_ai_stream_cancelled)
         events.activity_recorded.connect(self._on_activity_recorded)
         events.notification_raised.connect(self._on_notification_raised)
         events.settings_updated.connect(self._on_settings_updated)
@@ -341,8 +354,40 @@ class MainWindow(QMainWindow):
         self.dashboard_conversation.load_messages(conversations)
         self.full_conversation.load_messages(conversations)
         self._refresh_voice_hardware_lists()
+        self.settings_page.set_api_key_status(self.controller.get_ai_api_key_status())
         self._on_settings_updated(self.controller.settings.to_public_dict())
         self._sync_status_widgets(self.controller.state, self.controller.status_message)
+
+    def _confirm_tool_execution(self, tool_name: str, arguments: dict[str, Any]) -> bool:
+        """Prompt user before executing an approval-gated tool requested by AI."""
+        args_summary = ", ".join(f"{k}={v!r}" for k, v in arguments.items()) if arguments else "none"
+        reply = QMessageBox.question(
+            self,
+            "ORBIT AI — Tool Permission Request",
+            f"ORBIT AI requests permission to run:\n\nTool: {tool_name}\nArguments: {args_summary}\n\nAllow this action?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return reply == QMessageBox.StandardButton.Yes
+
+    def _on_save_api_key(self, raw_key: str) -> None:
+        try:
+            self.controller.save_ai_api_key(raw_key)
+            self.settings_page.set_api_key_status(self.controller.get_ai_api_key_status())
+        except Exception as exc:
+            QMessageBox.warning(self, "Credential Error", f"Could not store API key securely:\n{exc}")
+
+    def _on_clear_api_key(self) -> None:
+        self.controller.clear_ai_api_key()
+        self.settings_page.set_api_key_status(self.controller.get_ai_api_key_status())
+
+    def _on_test_ai_connection(self) -> None:
+        ok, message, _models = self.controller.test_ai_connection()
+        self.settings_page.set_ai_connection_result(ok, message)
+
+    def _open_memory_manager(self) -> None:
+        dialog = MemoryManagerDialog(self.controller, self)
+        dialog.exec()
 
     def _refresh_voice_hardware_lists(self) -> None:
         vc = self.controller.voice_controller
@@ -375,6 +420,9 @@ class MainWindow(QMainWindow):
             banner_phase = "idle"
         self.dashboard_conversation.set_activity_banner(banner_phase, message)
         self.full_conversation.set_activity_banner(banner_phase, message)
+        ai_busy = self.controller.ai_engine.is_busy or state == AppState.THINKING
+        self.dashboard_command.set_ai_busy(ai_busy)
+        self.full_command.set_ai_busy(ai_busy)
 
         db_ready = self.controller.db_manager.is_initialized
         self.dashboard_activity.update_system_status(meta.label, db_ready)
@@ -404,6 +452,22 @@ class MainWindow(QMainWindow):
     def _on_conversation_updated(self, entry: dict[str, Any]) -> None:
         self.dashboard_conversation.append_message(entry)
         self.full_conversation.append_message(entry)
+
+    def _on_ai_stream_started(self, entry: dict[str, Any]) -> None:
+        self.dashboard_conversation.start_streaming_message(entry)
+        self.full_conversation.start_streaming_message(entry)
+
+    def _on_ai_stream_chunk(self, stream_id: str, delta: str) -> None:
+        self.dashboard_conversation.append_stream_chunk(stream_id, delta)
+        self.full_conversation.append_stream_chunk(stream_id, delta)
+
+    def _on_ai_stream_finished(self, stream_id: str, full_text: str) -> None:
+        self.dashboard_conversation.finalize_streaming_message(stream_id, full_text)
+        self.full_conversation.finalize_streaming_message(stream_id, full_text)
+
+    def _on_ai_stream_cancelled(self, stream_id: str, final_text: str) -> None:
+        self.dashboard_conversation.finalize_streaming_message(stream_id, final_text)
+        self.full_conversation.finalize_streaming_message(stream_id, final_text)
 
     def _on_conversation_cleared(self) -> None:
         self.dashboard_conversation.clear_messages()

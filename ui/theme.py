@@ -65,7 +65,7 @@ def build_stylesheet(theme_name: str = "dark_orbital") -> str:
     """Build the global Qt stylesheet matching ORBIT AI's futuristic palette."""
     p = get_palette(theme_name)
     return f"""
-    QMainWindow, QWidget#RootCentral, QScrollArea {{
+    QMainWindow, QDialog, QWidget#RootCentral, QScrollArea {{
         background-color: {p["bg_primary"]};
         color: {p["text_main"]};
         font-family: "Segoe UI", "Inter", sans-serif;
@@ -195,6 +195,20 @@ def build_stylesheet(theme_name: str = "dark_orbital") -> str:
     QPushButton#DangerOutlineButton:hover {{
         border: 1px solid {p["error"]};
         background-color: #2A1420;
+    }}
+
+    QLineEdit, QSpinBox {{
+        background-color: {p["bg_primary"]};
+        color: {p["text_main"]};
+        border: 1px solid {p["border"]};
+        border-radius: 8px;
+        padding: 6px 10px;
+        font-size: 13px;
+        selection-background-color: {p["primary_blue"]};
+    }}
+
+    QLineEdit:focus, QSpinBox:focus {{
+        border: 1px solid {p["cyan"]};
     }}
 
     QLineEdit#CommandLineEdit {{

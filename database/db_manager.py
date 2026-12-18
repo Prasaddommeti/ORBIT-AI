@@ -9,9 +9,9 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from services.logging_service import get_logger
-from services.security_service import is_sensitive_key
+from services.security_service import contains_sensitive_content, is_sensitive_key
 
-CURRENT_SCHEMA_VERSION = 1
+CURRENT_SCHEMA_VERSION = 2
 
 
 class DatabaseError(RuntimeError):
@@ -80,8 +80,11 @@ class DatabaseManager:
 
             if current_version < 1:
                 self._apply_migration_v1(conn)
-                final_row = conn.execute("SELECT MAX(version) AS current_version FROM schema_migrations;").fetchone()
-                current_version = int(final_row["current_version"]) if final_row and final_row["current_version"] is not None else 1
+                current_version = 1
+
+            if current_version < 2:
+                self._apply_migration_v2(conn)
+                current_version = 2
 
         self._initialized = True
         self._logger.info("SQLite database ready (schema v%s).", current_version)
@@ -274,4 +277,100 @@ class DatabaseManager:
         """Delete all stored conversation messages and return the removed row count."""
         with self._connection() as conn:
             cursor = conn.execute("DELETE FROM conversations;")
+            return int(cursor.rowcount or 0)
+
+    def _apply_migration_v2(self, conn: sqlite3.Connection) -> None:
+        """Create long-term user-approved memories table for Part 4."""
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS memories (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                category TEXT NOT NULL,
+                content TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'user_approved',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO schema_migrations (version, applied_at, description)
+            VALUES (?, ?, ?);
+            """,
+            (2, _utc_now_iso(), "Add user-approved long-term memories table"),
+        )
+
+    def add_memory(self, category: str, content: str, source: str = "user_approved") -> int:
+        """Persist a user-approved memory after rejecting sensitive credentials."""
+        cleaned = content.strip()
+        if not cleaned:
+            raise ValueError("Memory content cannot be empty.")
+        if contains_sensitive_content(cleaned):
+            raise ValueError("Refusing to store sensitive passwords, tokens, or API keys in memory.")
+        now = _utc_now_iso()
+        with self._connection() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO memories (category, content, source, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?);
+                """,
+                (category.strip() or "general", cleaned, source, now, now),
+            )
+            return int(cursor.lastrowid or 0)
+
+    def list_memories(self, limit: int = 100) -> list[dict[str, Any]]:
+        """Retrieve stored long-term memories ordered newest first."""
+        safe_limit = max(1, min(limit, 500))
+        with self._connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, category, content, source, created_at, updated_at
+                FROM memories
+                ORDER BY id DESC
+                LIMIT ?;
+                """,
+                (safe_limit,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def update_memory(self, memory_id: int, content: str, category: str | None = None) -> bool:
+        """Update an existing memory entry after validating against sensitive content."""
+        cleaned = content.strip()
+        if not cleaned:
+            raise ValueError("Memory content cannot be empty.")
+        if contains_sensitive_content(cleaned):
+            raise ValueError("Refusing to store sensitive passwords, tokens, or API keys in memory.")
+        now = _utc_now_iso()
+        with self._connection() as conn:
+            if category is not None:
+                cursor = conn.execute(
+                    """
+                    UPDATE memories
+                    SET content = ?, category = ?, updated_at = ?
+                    WHERE id = ?;
+                    """,
+                    (cleaned, category.strip() or "general", now, memory_id),
+                )
+            else:
+                cursor = conn.execute(
+                    """
+                    UPDATE memories
+                    SET content = ?, updated_at = ?
+                    WHERE id = ?;
+                    """,
+                    (cleaned, now, memory_id),
+                )
+            return (cursor.rowcount or 0) > 0
+
+    def delete_memory(self, memory_id: int) -> bool:
+        """Delete a single long-term memory by ID."""
+        with self._connection() as conn:
+            cursor = conn.execute("DELETE FROM memories WHERE id = ?;", (memory_id,))
+            return (cursor.rowcount or 0) > 0
+
+    def clear_memories(self) -> int:
+        """Delete all long-term memories."""
+        with self._connection() as conn:
+            cursor = conn.execute("DELETE FROM memories;")
             return int(cursor.rowcount or 0)

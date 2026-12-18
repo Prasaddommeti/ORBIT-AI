@@ -15,6 +15,7 @@ class CommandInputWidget(QFrame):
     voice_requested = Signal()
     cancel_recording_requested = Signal()
     stop_speaking_requested = Signal()
+    cancel_ai_requested = Signal()
     voice_mode_toggled = Signal(bool)
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -82,12 +83,19 @@ class CommandInputWidget(QFrame):
         self.stop_speaking_button.setEnabled(False)
         self.stop_speaking_button.clicked.connect(self.stop_speaking_requested.emit)
 
+        self.cancel_ai_button = QPushButton("Cancel AI")
+        self.cancel_ai_button.setObjectName("DangerOutlineButton")
+        self.cancel_ai_button.setToolTip("Cancel active AI reasoning request")
+        self.cancel_ai_button.setEnabled(False)
+        self.cancel_ai_button.clicked.connect(self.cancel_ai_requested.emit)
+
         voice_row.addWidget(self.mic_status_label)
         voice_row.addWidget(self.mic_button)
         voice_row.addWidget(self.cancel_recording_button)
         voice_row.addStretch(1)
         voice_row.addWidget(self.voice_mode_button)
         voice_row.addWidget(self.stop_speaking_button)
+        voice_row.addWidget(self.cancel_ai_button)
         outer.addLayout(voice_row)
 
     def clear_input(self) -> None:
@@ -138,6 +146,10 @@ class CommandInputWidget(QFrame):
             f"background-color: {PALETTE['bg_elevated']}; border: 1px solid {border}; "
             "border-radius: 7px; padding: 4px 10px;"
         )
+
+    def set_ai_busy(self, busy: bool) -> None:
+        """Enable or disable the Cancel AI button during active reasoning."""
+        self.cancel_ai_button.setEnabled(busy)
 
     def _emit_command(self) -> None:
         text = self.input_field.text()

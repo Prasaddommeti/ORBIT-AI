@@ -37,6 +37,7 @@ class ConversationPanelWidget(QFrame):
 
     clear_requested = Signal()
     stop_speaking_requested = Signal()
+    cancel_ai_requested = Signal()
 
     def __init__(self, title: str = "CONVERSATION", parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -50,6 +51,11 @@ class ConversationPanelWidget(QFrame):
         header = QLabel(title)
         header.setObjectName("SectionHeader")
 
+        self.cancel_ai_button = QPushButton("Cancel AI")
+        self.cancel_ai_button.setObjectName("DangerOutlineButton")
+        self.cancel_ai_button.setVisible(False)
+        self.cancel_ai_button.clicked.connect(self.cancel_ai_requested.emit)
+
         self.stop_voice_button = QPushButton("Stop Voice")
         self.stop_voice_button.setObjectName("DangerOutlineButton")
         self.stop_voice_button.setVisible(False)
@@ -62,6 +68,7 @@ class ConversationPanelWidget(QFrame):
 
         header_row.addWidget(header)
         header_row.addStretch(1)
+        header_row.addWidget(self.cancel_ai_button)
         header_row.addWidget(self.stop_voice_button)
         header_row.addWidget(self.clear_button)
         layout.addLayout(header_row)
@@ -99,15 +106,17 @@ class ConversationPanelWidget(QFrame):
         if phase in {"listening", "processing", "speaking"}:
             default_map = {
                 "listening": "Listening to microphone... Speak clearly.",
-                "processing": "Processing speech / input...",
+                "processing": "ORBIT AI is thinking...",
                 "speaking": "ORBIT AI is speaking response...",
             }
             self.thinking_indicator.setText(text or default_map[phase])
             self.thinking_indicator.setVisible(True)
             self.stop_voice_button.setVisible(phase == "speaking")
+            self.cancel_ai_button.setVisible(phase == "processing")
         else:
             self.thinking_indicator.setVisible(False)
             self.stop_voice_button.setVisible(False)
+            self.cancel_ai_button.setVisible(False)
 
     def _confirm_clear(self) -> None:
         if not self._messages:
@@ -127,8 +136,8 @@ class ConversationPanelWidget(QFrame):
             f"""
             <div style="color:{PALETTE['text_secondary']}; padding:10px;">
                 <b style="color:{PALETTE['cyan']};">ORBIT AI</b><br/>
-                Welcome to ORBIT AI. Type a message or use Start Listening / Voice Mode below
-                (AI reasoning will connect in Part 4).
+                Welcome to ORBIT AI. Type a message or use Start Listening / Voice Mode below.
+                Configure your AI provider in Settings to enable reasoning and streaming responses.
             </div>
             """
         )
@@ -142,6 +151,28 @@ class ConversationPanelWidget(QFrame):
         """Append a single message entry and scroll to the newest message."""
         self._messages.append(entry)
         self._render_all()
+
+    def start_streaming_message(self, entry: dict[str, Any]) -> None:
+        """Insert a progressive streaming ORBIT response placeholder."""
+        self._messages.append(dict(entry))
+        self._render_all()
+
+    def append_stream_chunk(self, stream_id: str, delta: str) -> None:
+        """Append streamed delta text to the matching response message."""
+        for msg in reversed(self._messages):
+            if msg.get("stream_id") == stream_id:
+                msg["content"] = str(msg.get("content", "")) + delta
+                self._render_all()
+                return
+
+    def finalize_streaming_message(self, stream_id: str, final_text: str) -> None:
+        """Finalize a streamed or cancelled message cleanly without duplicating entries."""
+        for msg in reversed(self._messages):
+            if msg.get("stream_id") == stream_id:
+                msg["content"] = final_text
+                self._render_all()
+                return
+        self.append_message({"role": "orbit", "content": final_text})
 
     def clear_messages(self) -> None:
         """Clear displayed conversation messages."""

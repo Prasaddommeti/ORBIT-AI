@@ -12,10 +12,12 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QPushButton,
     QScrollArea,
     QSlider,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -35,6 +37,10 @@ class SettingsPageWidget(QWidget):
     test_microphone_requested = Signal()
     refresh_devices_requested = Signal()
     download_model_requested = Signal()
+    save_api_key_requested = Signal(str)
+    clear_api_key_requested = Signal()
+    test_ai_connection_requested = Signal()
+    manage_memories_requested = Signal()
 
     def __init__(self, public_settings: dict[str, Any], parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -225,7 +231,160 @@ class SettingsPageWidget(QWidget):
 
         layout.addWidget(voice_card)
 
-        # 3. Storage & Diagnostics Card
+        # 3. AI Configuration & Memory Card (Part 4)
+        ai_card = QFrame()
+        ai_card.setObjectName("PanelCard")
+        ai_layout = QVBoxLayout(ai_card)
+        ai_layout.setContentsMargins(16, 14, 16, 14)
+        ai_layout.setSpacing(11)
+
+        ai_heading = QLabel("AI CONFIGURATION & MEMORY")
+        ai_heading.setObjectName("SectionHeader")
+        ai_layout.addWidget(ai_heading)
+
+        provider_row = QHBoxLayout()
+        provider_lbl = QLabel("AI Provider")
+        provider_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600;")
+        self.ai_provider_combo = QComboBox()
+        self.ai_provider_combo.addItem("Auto (Key / Ollama Fallback)", userData="unconfigured")
+        self.ai_provider_combo.addItem("OpenAI / Compatible API", userData="openai")
+        self.ai_provider_combo.addItem("Ollama (Local AI)", userData="ollama")
+        self.ai_provider_combo.currentIndexChanged.connect(self._on_ai_provider_changed)
+        provider_row.addWidget(provider_lbl)
+        provider_row.addStretch(1)
+        provider_row.addWidget(self.ai_provider_combo)
+        ai_layout.addLayout(provider_row)
+
+        model_row = QHBoxLayout()
+        model_lbl = QLabel("Primary Model")
+        model_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600; min-width: 150px;")
+        self.ai_model_edit = QLineEdit()
+        self.ai_model_edit.setPlaceholderText("gpt-4o-mini")
+        self.ai_model_edit.editingFinished.connect(
+            lambda: self._emit_update({"ai_model": self.ai_model_edit.text().strip()})
+        )
+        model_row.addWidget(model_lbl)
+        model_row.addWidget(self.ai_model_edit, stretch=1)
+        ai_layout.addLayout(model_row)
+
+        endpoint_row = QHBoxLayout()
+        endpoint_lbl = QLabel("API Endpoint URL")
+        endpoint_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600; min-width: 150px;")
+        self.ai_endpoint_edit = QLineEdit()
+        self.ai_endpoint_edit.setPlaceholderText("https://api.openai.com/v1")
+        self.ai_endpoint_edit.editingFinished.connect(
+            lambda: self._emit_update({"ai_endpoint_url": self.ai_endpoint_edit.text().strip()})
+        )
+        endpoint_row.addWidget(endpoint_lbl)
+        endpoint_row.addWidget(self.ai_endpoint_edit, stretch=1)
+        ai_layout.addLayout(endpoint_row)
+
+        key_row = QHBoxLayout()
+        key_lbl = QLabel("API Key (Windows Vault)")
+        key_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600; min-width: 150px;")
+        self.api_key_edit = QLineEdit()
+        self.api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.api_key_edit.setPlaceholderText("Enter API key (stored in Windows Credential Manager)")
+        self.save_key_btn = QPushButton("Save Key")
+        self.save_key_btn.setObjectName("PrimaryButton")
+        self.save_key_btn.clicked.connect(self._on_save_api_key)
+        self.clear_key_btn = QPushButton("Clear Key")
+        self.clear_key_btn.setObjectName("DangerOutlineButton")
+        self.clear_key_btn.clicked.connect(self._on_clear_api_key)
+        key_row.addWidget(key_lbl)
+        key_row.addWidget(self.api_key_edit, stretch=1)
+        key_row.addWidget(self.save_key_btn)
+        key_row.addWidget(self.clear_key_btn)
+        ai_layout.addLayout(key_row)
+
+        self.api_key_status_label = QLabel("API Key Status: Not configured")
+        self.api_key_status_label.setObjectName("SecondaryText")
+        ai_layout.addWidget(self.api_key_status_label)
+
+        ollama_row = QHBoxLayout()
+        ollama_lbl = QLabel("Local Ollama Model / URL")
+        ollama_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600; min-width: 150px;")
+        self.ollama_model_edit = QLineEdit()
+        self.ollama_model_edit.setPlaceholderText("llama3.2")
+        self.ollama_model_edit.editingFinished.connect(
+            lambda: self._emit_update({"ai_ollama_model": self.ollama_model_edit.text().strip()})
+        )
+        self.ollama_endpoint_edit = QLineEdit()
+        self.ollama_endpoint_edit.setPlaceholderText("http://127.0.0.1:11434")
+        self.ollama_endpoint_edit.editingFinished.connect(
+            lambda: self._emit_update({"ai_ollama_endpoint_url": self.ollama_endpoint_edit.text().strip()})
+        )
+        ollama_row.addWidget(ollama_lbl)
+        ollama_row.addWidget(self.ollama_model_edit, stretch=1)
+        ollama_row.addWidget(self.ollama_endpoint_edit, stretch=1)
+        ai_layout.addLayout(ollama_row)
+
+        temp_row = QHBoxLayout()
+        temp_lbl = QLabel("Temperature")
+        temp_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600; min-width: 140px;")
+        self.temp_slider = QSlider(Qt.Orientation.Horizontal)
+        self.temp_slider.setRange(0, 150)
+        self.temp_value_label = QLabel("0.70")
+        self.temp_value_label.setStyleSheet(f"color: {PALETTE['cyan']}; font-weight: 600; min-width: 44px;")
+        self.temp_slider.valueChanged.connect(self._on_temp_preview)
+        self.temp_slider.sliderReleased.connect(self._commit_temp)
+
+        tokens_lbl = QLabel("Max Tokens")
+        tokens_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600;")
+        self.max_tokens_spin = QSpinBox()
+        self.max_tokens_spin.setRange(100, 4000)
+        self.max_tokens_spin.setSingleStep(100)
+        self.max_tokens_spin.valueChanged.connect(
+            lambda val: self._emit_update({"ai_max_tokens": int(val)})
+        )
+
+        temp_row.addWidget(temp_lbl)
+        temp_row.addWidget(self.temp_slider, stretch=1)
+        temp_row.addWidget(self.temp_value_label)
+        temp_row.addSpacing(12)
+        temp_row.addWidget(tokens_lbl)
+        temp_row.addWidget(self.max_tokens_spin)
+        ai_layout.addLayout(temp_row)
+
+        self.streaming_checkbox = QCheckBox("Enable streaming AI responses")
+        self.streaming_checkbox.toggled.connect(
+            lambda checked: self._emit_update({"ai_streaming_enabled": checked})
+        )
+        ai_layout.addWidget(self.streaming_checkbox)
+
+        self.memory_checkbox = QCheckBox("Enable conversational context && long-term memory")
+        self.memory_checkbox.toggled.connect(
+            lambda checked: self._emit_update({"ai_memory_enabled": checked})
+        )
+        ai_layout.addWidget(self.memory_checkbox)
+
+        self.ollama_fallback_checkbox = QCheckBox("Allow fallback to local Ollama when installed and reachable")
+        self.ollama_fallback_checkbox.toggled.connect(
+            lambda checked: self._emit_update({"ai_ollama_fallback_enabled": checked})
+        )
+        ai_layout.addWidget(self.ollama_fallback_checkbox)
+
+        ai_actions_row = QHBoxLayout()
+        self.test_ai_btn = QPushButton("Test AI Connection")
+        self.test_ai_btn.setObjectName("PrimaryButton")
+        self.test_ai_btn.clicked.connect(self._on_test_ai_clicked)
+
+        self.manage_memories_btn = QPushButton("Manage Memories")
+        self.manage_memories_btn.setObjectName("SecondaryIconButton")
+        self.manage_memories_btn.clicked.connect(self.manage_memories_requested.emit)
+
+        self.ai_connection_status = QLabel("AI connection not tested yet.")
+        self.ai_connection_status.setObjectName("SecondaryText")
+        self.ai_connection_status.setWordWrap(True)
+
+        ai_actions_row.addWidget(self.test_ai_btn)
+        ai_actions_row.addWidget(self.manage_memories_btn)
+        ai_actions_row.addWidget(self.ai_connection_status, stretch=1)
+        ai_layout.addLayout(ai_actions_row)
+
+        layout.addWidget(ai_card)
+
+        # 4. Storage & Diagnostics Card
         info_card = QFrame()
         info_card.setObjectName("PanelCard")
         info_layout = QVBoxLayout(info_card)
@@ -338,6 +497,15 @@ class SettingsPageWidget(QWidget):
         self.voice_test_status.setStyleSheet(f"color: {color}; font-size: 12px;")
         self.voice_test_status.setText(result.message)
 
+    def set_api_key_status(self, status_text: str) -> None:
+        self.api_key_status_label.setText(f"API Key Status: {status_text}")
+
+    def set_ai_connection_result(self, ok: bool, message: str) -> None:
+        self.test_ai_btn.setEnabled(True)
+        color = PALETTE["cyan"] if ok else PALETTE["warning"]
+        self.ai_connection_status.setStyleSheet(f"color: {color}; font-size: 12px;")
+        self.ai_connection_status.setText(message)
+
     def sync_from_settings(self, public_settings: dict[str, Any]) -> None:
         """Update control states from persisted settings without triggering feedback loops."""
         self._loading = True
@@ -377,8 +545,28 @@ class SettingsPageWidget(QWidget):
             if v_idx >= 0:
                 self.voice_combo.setCurrentIndex(v_idx)
 
+            ai_provider = str(public_settings.get("ai_provider", "unconfigured"))
+            ai_idx = self.ai_provider_combo.findData(ai_provider)
+            if ai_idx >= 0:
+                self.ai_provider_combo.setCurrentIndex(ai_idx)
+            self.ai_model_edit.setText(str(public_settings.get("ai_model", "gpt-4o-mini")))
+            self.ai_endpoint_edit.setText(str(public_settings.get("ai_endpoint_url", "https://api.openai.com/v1")))
+            self.ollama_model_edit.setText(str(public_settings.get("ai_ollama_model", "llama3.2")))
+            self.ollama_endpoint_edit.setText(
+                str(public_settings.get("ai_ollama_endpoint_url", "http://127.0.0.1:11434"))
+            )
+            temp = float(public_settings.get("ai_temperature", 0.7))
+            self.temp_slider.setValue(int(round(temp * 100)))
+            self.temp_value_label.setText(f"{temp:.2f}")
+            self.max_tokens_spin.setValue(int(public_settings.get("ai_max_tokens", 800)))
+            self.streaming_checkbox.setChecked(bool(public_settings.get("ai_streaming_enabled", True)))
+            self.memory_checkbox.setChecked(bool(public_settings.get("ai_memory_enabled", True)))
+            self.ollama_fallback_checkbox.setChecked(
+                bool(public_settings.get("ai_ollama_fallback_enabled", True))
+            )
+
             self.version_label.setText(
-                f"{public_settings.get('app_name', 'ORBIT AI')} v{public_settings.get('version', '0.3.0')}"
+                f"{public_settings.get('app_name', 'ORBIT AI')} v{public_settings.get('version', '0.4.0')}"
             )
             self.data_dir_label.setText(str(Path(str(public_settings.get("data_dir", "")))))
         finally:
@@ -427,6 +615,38 @@ class SettingsPageWidget(QWidget):
         self.voice_test_status.setStyleSheet(f"color: {PALETTE['cyan']}; font-size: 12px;")
         self.voice_test_status.setText("Listening for 1.5s to verify microphone input...")
         self.test_microphone_requested.emit()
+
+    def _on_ai_provider_changed(self, index: int) -> None:
+        if not self._loading:
+            provider = self.ai_provider_combo.itemData(index)
+            if provider:
+                self._emit_update({"ai_provider": str(provider)})
+
+    def _on_temp_preview(self, value: int) -> None:
+        self.temp_value_label.setText(f"{value / 100.0:.2f}")
+        if not self._loading and not self.temp_slider.isSliderDown():
+            self._emit_update({"ai_temperature": round(value / 100.0, 2)})
+
+    def _commit_temp(self) -> None:
+        self._emit_update({"ai_temperature": round(self.temp_slider.value() / 100.0, 2)})
+
+    def _on_save_api_key(self) -> None:
+        key = self.api_key_edit.text().strip()
+        if not key:
+            QMessageBox.warning(self, "API Key", "Enter a non-empty API key before saving.")
+            return
+        self.api_key_edit.clear()
+        self.save_api_key_requested.emit(key)
+
+    def _on_clear_api_key(self) -> None:
+        self.api_key_edit.clear()
+        self.clear_api_key_requested.emit()
+
+    def _on_test_ai_clicked(self) -> None:
+        self.test_ai_btn.setEnabled(False)
+        self.ai_connection_status.setStyleSheet(f"color: {PALETTE['cyan']}; font-size: 12px;")
+        self.ai_connection_status.setText("Testing configured AI provider...")
+        self.test_ai_connection_requested.emit()
 
     def _emit_update(self, payload: dict[str, Any]) -> None:
         if not self._loading:

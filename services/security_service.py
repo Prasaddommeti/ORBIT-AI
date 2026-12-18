@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import ctypes
+import ctypes.wintypes
 import re
 import sys
 from abc import ABC, abstractmethod
 
-_SENSITIVE_KEY_TOKENS = ("api_key", "apikey", "password", "secret", "token", "credential", "private_key")
+_SENSITIVE_KEY_RE = re.compile(
+    r"(?:^|_)(api_?key|password|secret|token|auth_token|access_token|refresh_token|credential|private_key)(?:$|_)"
+)
 
 _SECRET_PATTERNS = [
     re.compile(r"(?i)(api[_-]?key|password|secret|token)\s*[:=]\s*([^\s,;'\"]+)"),
@@ -21,7 +24,7 @@ _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 def is_sensitive_key(key: str) -> bool:
     """Return True if a setting key name indicates sensitive credential material."""
     normalized = key.strip().lower()
-    return any(token in normalized for token in _SENSITIVE_KEY_TOKENS)
+    return bool(_SENSITIVE_KEY_RE.search(normalized))
 
 
 def sanitize_log_message(message: str) -> str:
@@ -33,6 +36,15 @@ def sanitize_log_message(message: str) -> str:
         else:
             sanitized = pattern.sub("[REDACTED]", sanitized)
     return sanitized
+
+
+def contains_sensitive_content(text: str) -> bool:
+    """Return True if text appears to contain API keys, tokens, or passwords."""
+    lowered = text.lower()
+    if any(pattern.search(text) for pattern in _SECRET_PATTERNS):
+        return True
+    sensitive_phrases = ("my password is", "password is", "api key is", "secret key is", "access token")
+    return any(phrase in lowered for phrase in sensitive_phrases)
 
 
 def validate_user_input(text: str, max_length: int = 4000) -> tuple[bool, str, str]:
@@ -83,6 +95,110 @@ class NoOpCredentialStore(CredentialStoreInterface):
 
     def delete_secret(self, reference: str) -> None:
         return None
+
+
+class _WinCredential(ctypes.Structure):
+    _fields_ = [
+        ("Flags", ctypes.wintypes.DWORD),
+        ("Type", ctypes.wintypes.DWORD),
+        ("TargetName", ctypes.wintypes.LPWSTR),
+        ("Comment", ctypes.wintypes.LPWSTR),
+        ("LastWritten", ctypes.wintypes.FILETIME),
+        ("CredentialBlobSize", ctypes.wintypes.DWORD),
+        ("CredentialBlob", ctypes.POINTER(ctypes.c_ubyte)),
+        ("Persist", ctypes.wintypes.DWORD),
+        ("AttributeCount", ctypes.wintypes.DWORD),
+        ("Attributes", ctypes.c_void_p),
+        ("TargetAlias", ctypes.wintypes.LPWSTR),
+        ("UserName", ctypes.wintypes.LPWSTR),
+    ]
+
+
+class WindowsCredentialStore(CredentialStoreInterface):
+    """Stores API keys securely in Windows Credential Manager (Generic Credentials)."""
+
+    _CRED_TYPE_GENERIC = 1
+    _CRED_PERSIST_LOCAL_MACHINE = 2
+
+    def __init__(self, namespace: str = "ORBIT-AI") -> None:
+        self.namespace = namespace
+
+    def _target_name(self, reference: str) -> str:
+        clean = reference.strip()
+        if not clean:
+            raise ValueError("Credential reference cannot be empty.")
+        return f"{self.namespace}/{clean}"
+
+    def get_secret(self, reference: str) -> str | None:
+        if sys.platform != "win32":
+            return None
+        advapi32 = ctypes.windll.advapi32
+        advapi32.CredReadW.argtypes = [
+            ctypes.wintypes.LPCWSTR,
+            ctypes.wintypes.DWORD,
+            ctypes.wintypes.DWORD,
+            ctypes.POINTER(ctypes.POINTER(_WinCredential)),
+        ]
+        advapi32.CredReadW.restype = ctypes.wintypes.BOOL
+        advapi32.CredFree.argtypes = [ctypes.c_void_p]
+
+        cred_ptr = ctypes.POINTER(_WinCredential)()
+        target = self._target_name(reference)
+        ok = advapi32.CredReadW(target, self._CRED_TYPE_GENERIC, 0, ctypes.byref(cred_ptr))
+        if not ok:
+            return None
+        try:
+            cred = cred_ptr.contents
+            size = int(cred.CredentialBlobSize)
+            if size <= 0 or not cred.CredentialBlob:
+                return None
+            raw = bytes(cred.CredentialBlob[i] for i in range(size))
+            return raw.decode("utf-16-le")
+        finally:
+            advapi32.CredFree(cred_ptr)
+
+    def set_secret(self, reference: str, value: str) -> None:
+        if sys.platform != "win32":
+            raise NotImplementedError("Windows Credential Manager is only available on Windows.")
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Secret value cannot be empty.")
+
+        encoded = cleaned.encode("utf-16-le")
+        blob = (ctypes.c_ubyte * len(encoded)).from_buffer_copy(encoded)
+        cred = _WinCredential(
+            Flags=0,
+            Type=self._CRED_TYPE_GENERIC,
+            TargetName=self._target_name(reference),
+            Comment="ORBIT AI Secure Credential",
+            CredentialBlobSize=len(encoded),
+            CredentialBlob=blob,
+            Persist=self._CRED_PERSIST_LOCAL_MACHINE,
+            AttributeCount=0,
+            Attributes=None,
+            TargetAlias=None,
+            UserName="orbit_ai",
+        )
+        advapi32 = ctypes.windll.advapi32
+        advapi32.CredWriteW.argtypes = [ctypes.POINTER(_WinCredential), ctypes.wintypes.DWORD]
+        advapi32.CredWriteW.restype = ctypes.wintypes.BOOL
+        if not advapi32.CredWriteW(ctypes.byref(cred), 0):
+            err_code = ctypes.windll.kernel32.GetLastError()
+            raise OSError(
+                f"Failed to write credential to Windows Credential Manager (WinError {err_code})."
+            )
+
+    def delete_secret(self, reference: str) -> None:
+        if sys.platform != "win32":
+            return
+        advapi32 = ctypes.windll.advapi32
+        advapi32.CredDeleteW.argtypes = [
+            ctypes.wintypes.LPCWSTR,
+            ctypes.wintypes.DWORD,
+            ctypes.wintypes.DWORD,
+        ]
+        advapi32.CredDeleteW.restype = ctypes.wintypes.BOOL
+        advapi32.CredDeleteW(self._target_name(reference), self._CRED_TYPE_GENERIC, 0)
 
 
 class SingleInstanceGuard:

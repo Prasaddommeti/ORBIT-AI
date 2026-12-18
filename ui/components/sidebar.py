@@ -57,11 +57,11 @@ class SidebarWidget(QFrame):
         footer_layout.setContentsMargins(10, 10, 10, 10)
         footer_layout.setSpacing(4)
 
-        phase_label = QLabel("ORBIT DESKTOP v0.3")
+        phase_label = QLabel("ORBIT DESKTOP v0.4")
         phase_label.setStyleSheet(
             f"color: {PALETTE['cyan']}; font-size: 10px; font-weight: 700; letter-spacing: 1px;"
         )
-        info_label = QLabel("Part 3 Voice Interface\nWindows Native Qt6")
+        info_label = QLabel("Part 4 AI Reasoning\nWindows Native Qt6")
         info_label.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-size: 11px;")
         footer_layout.addWidget(phase_label)
         footer_layout.addWidget(info_label)
