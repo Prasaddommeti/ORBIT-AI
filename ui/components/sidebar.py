@@ -11,7 +11,7 @@ NAV_ITEMS = [
     ("dashboard", "Dashboard"),
     ("conversation", "Conversation"),
     ("activity", "Activity"),
-    ("integrations", "Integrations (Soon)"),
+    ("integrations", "Integrations"),
     ("settings", "Settings"),
 ]
 
@@ -57,11 +57,11 @@ class SidebarWidget(QFrame):
         footer_layout.setContentsMargins(10, 10, 10, 10)
         footer_layout.setSpacing(4)
 
-        phase_label = QLabel("FOUNDATION BUILD")
+        phase_label = QLabel("ORBIT DESKTOP v0.2")
         phase_label.setStyleSheet(
             f"color: {PALETTE['cyan']}; font-size: 10px; font-weight: 700; letter-spacing: 1px;"
         )
-        info_label = QLabel("Part 1 Core Active\nWindows Native Qt UI")
+        info_label = QLabel("Part 2 Futuristic UI\nWindows Native Qt6")
         info_label.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-size: 11px;")
         footer_layout.addWidget(phase_label)
         footer_layout.addWidget(info_label)

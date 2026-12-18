@@ -1,18 +1,20 @@
-"""Main Windows desktop application window for ORBIT AI."""
+"""Main Windows desktop application window for ORBIT AI (Part 2 upgraded)."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, Qt, QTimer
 from PySide6.QtGui import QCloseEvent, QIcon
 from PySide6.QtWidgets import (
     QFrame,
+    QGraphicsOpacityEffect,
     QGridLayout,
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMessageBox,
     QPushButton,
     QStackedWidget,
     QVBoxLayout,
@@ -25,6 +27,8 @@ from ui.components import (
     AICoreWidget,
     CommandInputWidget,
     ConversationPanelWidget,
+    QuickActionsWidget,
+    SettingsPageWidget,
     SidebarWidget,
     StatusPanelWidget,
 )
@@ -32,7 +36,7 @@ from ui.theme import PALETTE, build_stylesheet
 
 
 class MainWindow(QMainWindow):
-    """Primary ORBIT AI desktop window housing header, sidebar, core, and panels."""
+    """Primary ORBIT AI desktop window housing header, sidebar, core, quick actions, and panels."""
 
     def __init__(self, controller: AppController, assets_dir: Path | None = None) -> None:
         super().__init__()
@@ -41,16 +45,23 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle(f"{controller.settings.app_name} — {controller.settings.tagline}")
         self.setMinimumSize(1020, 660)
-        self.resize(1240, 780)
-        self.setStyleSheet(build_stylesheet())
+        self.resize(1280, 820)
+        self.setStyleSheet(build_stylesheet(controller.settings.theme))
 
         logo_path = self.assets_dir / "icons" / "orbit_logo.svg"
         if logo_path.exists():
             self.setWindowIcon(QIcon(str(logo_path)))
 
         self._section_indices: dict[str, int] = {}
+        self._page_transition: QPropertyAnimation | None = None
+
+        self._health_timer = QTimer(self)
+        self._health_timer.setInterval(10000)
+        self._health_timer.timeout.connect(self.controller.refresh_system_health)
+
         self._build_ui(logo_path)
         self._connect_signals()
+        self._health_timer.start()
 
     def _build_ui(self, logo_path: Path) -> None:
         root = QWidget(self)
@@ -61,10 +72,8 @@ class MainWindow(QMainWindow):
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
 
-        # A. Header
         root_layout.addWidget(self._build_header(logo_path))
 
-        # Main horizontal body: F. Sidebar + Stacked Workspace
         body_layout = QHBoxLayout()
         body_layout.setContentsMargins(0, 0, 0, 0)
         body_layout.setSpacing(0)
@@ -90,8 +99,7 @@ class MainWindow(QMainWindow):
         logo_label = QLabel()
         logo_label.setFixedSize(40, 40)
         if logo_path.exists():
-            pixmap = QIcon(str(logo_path)).pixmap(40, 40)
-            logo_label.setPixmap(pixmap)
+            logo_label.setPixmap(QIcon(str(logo_path)).pixmap(40, 40))
         else:
             logo_label.setText("O")
             logo_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -123,7 +131,7 @@ class MainWindow(QMainWindow):
         return header
 
     def _build_pages(self) -> None:
-        # 1. Dashboard page (Core + Command + Conversation + Activity)
+        # 1. Dashboard page (AI Core + Conversation Preview + Command Bar + Quick Actions + Health/Activity)
         dashboard = QWidget()
         dash_layout = QGridLayout(dashboard)
         dash_layout.setContentsMargins(16, 16, 16, 16)
@@ -134,16 +142,25 @@ class MainWindow(QMainWindow):
         core_card_layout = QVBoxLayout(core_card)
         core_card_layout.setContentsMargins(10, 10, 10, 10)
         self.ai_core = AICoreWidget(core_card)
+        self.ai_core.set_animations_enabled(self.controller.settings.animations_enabled)
         core_card_layout.addWidget(self.ai_core)
 
-        self.dashboard_conversation = ConversationPanelWidget("CONVERSATION", dashboard)
+        self.dashboard_conversation = ConversationPanelWidget("CONVERSATION PREVIEW", dashboard)
         self.dashboard_command = CommandInputWidget(dashboard)
-        self.dashboard_activity = StatusPanelWidget("ACTIVITY & STATUS", dashboard)
+        self.dashboard_quick_actions = QuickActionsWidget(dashboard)
+        self.dashboard_activity = StatusPanelWidget("ACTIVITY & SYSTEM HEALTH", dashboard)
+
+        right_column = QWidget(dashboard)
+        right_layout = QVBoxLayout(right_column)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(14)
+        right_layout.addWidget(self.dashboard_quick_actions)
+        right_layout.addWidget(self.dashboard_activity, stretch=1)
 
         dash_layout.addWidget(core_card, 0, 0)
         dash_layout.addWidget(self.dashboard_conversation, 1, 0)
         dash_layout.addWidget(self.dashboard_command, 2, 0)
-        dash_layout.addWidget(self.dashboard_activity, 0, 1, 3, 1)
+        dash_layout.addWidget(right_column, 0, 1, 3, 1)
         dash_layout.setColumnStretch(0, 3)
         dash_layout.setColumnStretch(1, 2)
         dash_layout.setRowStretch(0, 5)
@@ -164,21 +181,21 @@ class MainWindow(QMainWindow):
         activity_page = QWidget()
         activity_layout = QVBoxLayout(activity_page)
         activity_layout.setContentsMargins(16, 16, 16, 16)
-        self.full_activity = StatusPanelWidget("SYSTEM ACTIVITY & NOTIFICATIONS", activity_page)
+        self.full_activity = StatusPanelWidget("SYSTEM ACTIVITY, HEALTH & NOTIFICATIONS", activity_page)
         activity_layout.addWidget(self.full_activity)
 
         # 4. Integrations (Coming Soon) page
         integrations_page = self._build_integrations_page()
 
-        # 5. Settings page
-        settings_page = self._build_settings_page()
+        # 5. Functional Settings page
+        self.settings_page = SettingsPageWidget(self.controller.settings.to_public_dict(), self)
 
         pages = [
             ("dashboard", dashboard),
             ("conversation", convo_page),
             ("activity", activity_page),
             ("integrations", integrations_page),
-            ("settings", settings_page),
+            ("settings", self.settings_page),
         ]
         for section_id, widget in pages:
             idx = self.stack.addWidget(widget)
@@ -190,13 +207,13 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(14)
 
-        title = QLabel("INTEGRATIONS & FUTURE MODULES (COMING SOON)")
+        title = QLabel("INTEGRATIONS — COMING SOON")
         title.setObjectName("SectionHeader")
         layout.addWidget(title)
 
         subtitle = QLabel(
-            "Part 1 establishes the core desktop, persistence, logging, and security boundaries. "
-            "Future modules below are architectural milestones and are not yet active:"
+            "ORBIT AI Part 2 provides the upgraded futuristic desktop interface, dashboard quick actions, "
+            "and persistent preferences. Upcoming integration modules:"
         )
         subtitle.setObjectName("SecondaryText")
         subtitle.setWordWrap(True)
@@ -204,10 +221,10 @@ class MainWindow(QMainWindow):
 
         roadmap = [
             ("Part 3 — Voice Engine & Wake Word", "Local microphone capture, wake word detection, and speech pipeline."),
-            ("Part 4 — AI Reasoning Engine", "Pluggable LLM reasoning connected via secure credential store."),
-            ("Part 5 — Windows Desktop Automation", "Approval-gated desktop actions with explicit user confirmation."),
-            ("Part 6 — Messaging Integrations", "Gmail, WhatsApp, and notification connectors."),
-            ("Part 7 — API Integration Hub", "Centralized external service connectors backed by Windows Credential Manager."),
+            ("Part 4 — AI Reasoning Engine", "Pluggable LLM reasoning connected via Windows Credential Manager."),
+            ("Part 5 — Windows Desktop Automation", "Approval-gated desktop automation with explicit confirmation."),
+            ("Part 6 — Messaging Integrations", "Gmail, WhatsApp, and desktop notification connectors."),
+            ("Part 7 — API Integration Hub", "Centralized external service connectors with secure credential storage."),
         ]
         for heading, desc in roadmap:
             card = QFrame()
@@ -227,48 +244,6 @@ class MainWindow(QMainWindow):
         layout.addStretch(1)
         return page
 
-    def _build_settings_page(self) -> QWidget:
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.setSpacing(12)
-
-        title = QLabel("APPLICATION CONFIGURATION & SECURITY")
-        title.setObjectName("SectionHeader")
-        layout.addWidget(title)
-
-        card = QFrame()
-        card.setObjectName("PanelCard")
-        card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(16, 14, 16, 14)
-        card_layout.setSpacing(10)
-
-        public_cfg = self.controller.settings.to_public_dict()
-        rows = [
-            ("Application", f"{public_cfg['app_name']} v{public_cfg['version']}"),
-            ("Active Theme", str(public_cfg["theme"])),
-            ("Logging Level", str(public_cfg["log_level"])),
-            ("Data Directory", str(public_cfg["data_dir"])),
-            ("SQLite Database", str(public_cfg["db_path"])),
-            ("Log File Directory", str(public_cfg["log_dir"])),
-            ("AI Provider", f"{public_cfg['ai_provider']} (configured in Part 4)"),
-            ("Credential Storage", "Windows Credential Manager boundary ready (no plaintext secrets stored)"),
-        ]
-        for key, value in rows:
-            row = QHBoxLayout()
-            k_lbl = QLabel(key)
-            k_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600; min-width: 160px;")
-            v_lbl = QLabel(value)
-            v_lbl.setStyleSheet(f"color: {PALETTE['text_main']};")
-            v_lbl.setWordWrap(True)
-            row.addWidget(k_lbl)
-            row.addWidget(v_lbl, stretch=1)
-            card_layout.addLayout(row)
-
-        layout.addWidget(card)
-        layout.addStretch(1)
-        return page
-
     def _connect_signals(self) -> None:
         events = self.controller.events
 
@@ -283,27 +258,65 @@ class MainWindow(QMainWindow):
         self.full_command.command_submitted.connect(self.controller.submit_command)
         self.full_command.voice_requested.connect(self.controller.request_voice_input)
 
+        self.dashboard_conversation.clear_requested.connect(self.controller.clear_conversations)
+        self.full_conversation.clear_requested.connect(self.controller.clear_conversations)
+        self.dashboard_quick_actions.action_triggered.connect(self._on_quick_action_triggered)
+
+        # Settings page -> Controller
+        self.settings_page.settings_changed.connect(self.controller.update_settings)
+        self.settings_page.clear_history_requested.connect(self.controller.clear_conversations)
+        self.settings_page.open_data_folder_requested.connect(
+            lambda: self.controller.quick_actions.open_file_explorer(self.controller.settings.data_dir)
+        )
+
         # Controller events -> UI panels
         events.state_changed.connect(self._on_state_changed)
         events.conversation_updated.connect(self._on_conversation_updated)
+        events.conversation_cleared.connect(self._on_conversation_cleared)
         events.activity_recorded.connect(self._on_activity_recorded)
         events.notification_raised.connect(self._on_notification_raised)
+        events.settings_updated.connect(self._on_settings_updated)
+        events.system_health_updated.connect(self._on_system_health_updated)
         events.startup_completed.connect(self.refresh_from_persistence)
 
+    def _on_quick_action_triggered(self, action_id: str) -> None:
+        result = self.controller.execute_quick_action(action_id)
+        if action_id == "system_info" and result.success and result.detail:
+            QMessageBox.information(self, "ORBIT AI — System Information", result.detail)
+
     def navigate_to(self, section_id: str) -> None:
-        """Switch active workspace section and sync sidebar highlight."""
+        """Switch active workspace section with optional smooth fade transition."""
         idx = self._section_indices.get(section_id)
-        if idx is not None:
-            self.stack.setCurrentIndex(idx)
-            self.sidebar.set_active_section(section_id)
+        if idx is None:
+            return
+        previous_idx = self.stack.currentIndex()
+        self.stack.setCurrentIndex(idx)
+        self.sidebar.set_active_section(section_id)
+
+        if idx != previous_idx and self.controller.settings.animations_enabled and self.isVisible():
+            target = self.stack.currentWidget()
+            if target is not None:
+                if self._page_transition is not None:
+                    self._page_transition.stop()
+                effect = QGraphicsOpacityEffect(target)
+                target.setGraphicsEffect(effect)
+                anim = QPropertyAnimation(effect, b"opacity", self)
+                anim.setDuration(170)
+                anim.setStartValue(0.35)
+                anim.setEndValue(1.0)
+                anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+                anim.finished.connect(lambda w=target: w.setGraphicsEffect(None))
+                self._page_transition = anim
+                anim.start()
 
     def refresh_from_persistence(self) -> None:
-        """Hydrate conversation and activity panels from SQLite storage."""
+        """Hydrate conversation, activity, and settings panels from SQLite storage."""
         activities, conversations = self.controller.load_initial_data()
         self.dashboard_activity.load_activities(activities)
         self.full_activity.load_activities(activities)
         self.dashboard_conversation.load_messages(conversations)
         self.full_conversation.load_messages(conversations)
+        self._on_settings_updated(self.controller.settings.to_public_dict())
         self._sync_status_widgets(self.controller.state, self.controller.status_message)
 
     def _on_state_changed(self, state_value: str, message: str) -> None:
@@ -314,6 +327,9 @@ class MainWindow(QMainWindow):
         meta = STATE_METADATA[state]
         self.header_status_badge.setText(meta.label)
         self.ai_core.update_state(state, message)
+        is_thinking = state == AppState.THINKING
+        self.dashboard_conversation.set_thinking(is_thinking)
+        self.full_conversation.set_thinking(is_thinking)
         db_ready = self.controller.db_manager.is_initialized
         self.dashboard_activity.update_system_status(meta.label, db_ready)
         self.full_activity.update_system_status(meta.label, db_ready)
@@ -321,6 +337,10 @@ class MainWindow(QMainWindow):
     def _on_conversation_updated(self, entry: dict[str, Any]) -> None:
         self.dashboard_conversation.append_message(entry)
         self.full_conversation.append_message(entry)
+
+    def _on_conversation_cleared(self) -> None:
+        self.dashboard_conversation.clear_messages()
+        self.full_conversation.clear_messages()
 
     def _on_activity_recorded(self, entry: dict[str, Any]) -> None:
         self.dashboard_activity.prepend_activity(entry)
@@ -330,8 +350,33 @@ class MainWindow(QMainWindow):
         self.dashboard_activity.show_notification(level, message)
         self.full_activity.show_notification(level, message)
 
+    def _on_settings_updated(self, public_settings: dict[str, Any]) -> None:
+        theme = str(public_settings.get("theme", "dark_orbital"))
+        self.setStyleSheet(build_stylesheet(theme))
+        animations_enabled = bool(public_settings.get("animations_enabled", True))
+        self.ai_core.set_animations_enabled(animations_enabled)
+        self.settings_page.sync_from_settings(public_settings)
+
+    def _on_system_health_updated(self, health: dict[str, Any]) -> None:
+        self.dashboard_activity.update_system_health(health)
+        self.full_activity.update_system_health(health)
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802
+        """Pause background animations and telemetry polling while window is minimized."""
+        if event.type() == QEvent.Type.WindowStateChange:
+            minimized = bool(self.windowState() & Qt.WindowState.WindowMinimized)
+            self.ai_core.set_paused(minimized)
+            if minimized:
+                self._health_timer.stop()
+            else:
+                self._health_timer.start()
+        super().changeEvent(event)
+
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
         """Ensure animation timers and controller shut down cleanly when window closes."""
+        self._health_timer.stop()
+        if self._page_transition is not None:
+            self._page_transition.stop()
         self.ai_core.shutdown()
         self.controller.shutdown()
         super().closeEvent(event)

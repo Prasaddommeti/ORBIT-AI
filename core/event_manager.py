@@ -11,8 +11,11 @@ class EventManager(QObject):
     state_changed = Signal(str, str)  # (state_value, status_message)
     activity_recorded = Signal(dict)
     conversation_updated = Signal(dict)
+    conversation_cleared = Signal()
     notification_raised = Signal(str, str)  # (level, message)
     navigation_requested = Signal(str)  # (section_id)
+    settings_updated = Signal(dict)
+    system_health_updated = Signal(dict)
     startup_completed = Signal()
 
     def __init__(self, parent: QObject | None = None) -> None:

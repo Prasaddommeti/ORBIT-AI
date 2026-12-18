@@ -1,4 +1,4 @@
-"""Activity, system status, and notifications panel for ORBIT AI."""
+"""Activity, system status, system health, and notifications panel for ORBIT AI."""
 
 from __future__ import annotations
 
@@ -6,15 +6,24 @@ from datetime import datetime
 from typing import Any
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QProgressBar,
+    QVBoxLayout,
+    QWidget,
+)
 
 from ui.theme import PALETTE
 
 
 class StatusPanelWidget(QFrame):
-    """Displays recent activity, runtime component status, and system notifications."""
+    """Displays runtime status, system health telemetry, notifications, and activity logs."""
 
-    def __init__(self, title: str = "ACTIVITY & SYSTEM STATUS", parent: QWidget | None = None) -> None:
+    def __init__(self, title: str = "ACTIVITY & SYSTEM HEALTH", parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("PanelCard")
 
@@ -26,7 +35,7 @@ class StatusPanelWidget(QFrame):
         header.setObjectName("SectionHeader")
         layout.addWidget(header)
 
-        # Runtime status summary grid
+        # Runtime status summary card
         status_card = QFrame()
         status_card.setObjectName("InnerCard")
         status_layout = QVBoxLayout(status_card)
@@ -37,6 +46,24 @@ class StatusPanelWidget(QFrame):
         self.db_status_label = self._make_status_row(status_layout, "SQLite Storage", "Pending")
         self.log_status_label = self._make_status_row(status_layout, "Logging Service", "Active")
         layout.addWidget(status_card)
+
+        # System Health Telemetry card
+        health_card = QFrame()
+        health_card.setObjectName("InnerCard")
+        health_layout = QVBoxLayout(health_card)
+        health_layout.setContentsMargins(10, 8, 10, 8)
+        health_layout.setSpacing(6)
+
+        health_title = QLabel("SYSTEM HEALTH")
+        health_title.setStyleSheet(
+            f"color: {PALETTE['text_muted']}; font-size: 10px; font-weight: 700; letter-spacing: 1px;"
+        )
+        health_layout.addWidget(health_title)
+
+        self.ram_label, self.ram_bar = self._make_health_bar(health_layout, "Memory (RAM)")
+        self.disk_label, self.disk_bar = self._make_health_bar(health_layout, "System Disk")
+        self.runtime_label = self._make_status_row(health_layout, "Environment", "Inspecting...")
+        layout.addWidget(health_card)
 
         # System notification banner
         self.notification_label = QLabel("System notifications will appear here.")
@@ -72,10 +99,44 @@ class StatusPanelWidget(QFrame):
         parent_layout.addLayout(row)
         return val_label
 
+    def _make_health_bar(self, parent_layout: QVBoxLayout, title: str) -> tuple[QLabel, QProgressBar]:
+        row = QHBoxLayout()
+        name_lbl = QLabel(title)
+        name_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-size: 11px;")
+        val_lbl = QLabel("--%")
+        val_lbl.setStyleSheet(f"color: {PALETTE['text_main']}; font-size: 11px; font-weight: 600;")
+        row.addWidget(name_lbl)
+        row.addStretch(1)
+        row.addWidget(val_lbl)
+        parent_layout.addLayout(row)
+
+        bar = QProgressBar()
+        bar.setRange(0, 100)
+        bar.setValue(0)
+        bar.setTextVisible(False)
+        parent_layout.addWidget(bar)
+        return val_lbl, bar
+
     def update_system_status(self, state_label: str, db_ready: bool) -> None:
         """Update displayed core and database status indicators."""
         self.core_status_label.setText(state_label)
         self.db_status_label.setText("Connected" if db_ready else "Unavailable")
+
+    def update_system_health(self, health: dict[str, Any]) -> None:
+        """Update RAM, disk, and OS telemetry widgets."""
+        ram_pct = int(round(float(health.get("ram_used_pct", 0.0))))
+        disk_pct = int(round(float(health.get("disk_used_pct", 0.0))))
+        self.ram_bar.setValue(max(0, min(100, ram_pct)))
+        self.disk_bar.setValue(max(0, min(100, disk_pct)))
+        self.ram_label.setText(
+            f"{ram_pct}% ({health.get('ram_avail_gb', 0)} GB free)"
+        )
+        self.disk_label.setText(
+            f"{disk_pct}% ({health.get('disk_free_gb', 0)} GB free)"
+        )
+        self.runtime_label.setText(
+            f"{health.get('os', 'Windows')} · {health.get('cpu_cores', '?')} cores"
+        )
 
     def show_notification(self, level: str, message: str) -> None:
         """Display the latest system notification with level-appropriate accent."""

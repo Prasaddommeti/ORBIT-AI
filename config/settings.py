@@ -8,9 +8,10 @@ from pathlib import Path
 
 APP_NAME = "ORBIT AI"
 APP_TAGLINE = "Your AI. Your Desktop. Your Universe."
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.2.0"
 APP_IDENTIFIER = "OrbitAI.DesktopAssistant"
 DEFAULT_THEME = "dark_orbital"
+AVAILABLE_THEMES = ("dark_orbital", "midnight_cyan", "deep_cobalt")
 VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 
 
@@ -49,6 +50,8 @@ class AppSettings:
     app_identifier: str = APP_IDENTIFIER
     theme: str = DEFAULT_THEME
     launch_on_startup: bool = False
+    sound_effects_enabled: bool = True
+    animations_enabled: bool = True
     single_instance_enabled: bool = True
     data_dir: Path = field(default_factory=get_default_data_dir)
     db_path: Path = field(init=False)
@@ -81,6 +84,8 @@ class AppSettings:
             "version": self.version,
             "theme": self.theme,
             "launch_on_startup": self.launch_on_startup,
+            "sound_effects_enabled": self.sound_effects_enabled,
+            "animations_enabled": self.animations_enabled,
             "single_instance_enabled": self.single_instance_enabled,
             "data_dir": str(self.data_dir),
             "db_path": str(self.db_path),

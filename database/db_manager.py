@@ -267,3 +267,9 @@ class DatabaseManager:
                     (safe_limit,),
                 ).fetchall()
             return [dict(row) for row in rows]
+
+    def clear_conversations(self) -> int:
+        """Delete all stored conversation messages and return the removed row count."""
+        with self._connection() as conn:
+            cursor = conn.execute("DELETE FROM conversations;")
+            return int(cursor.rowcount or 0)

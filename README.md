@@ -3,21 +3,25 @@
 **Tagline:** *Your AI. Your Desktop. Your Universe.*
 
 ORBIT AI is a native Windows 10 / Windows 11 desktop AI assistant built with Python and PySide6.  
-This repository currently implements **Part 1: Project Foundation**.
+This repository currently implements **Part 1: Project Foundation** and **Part 2: Futuristic UI & Interface Upgrade**.
 
 ---
 
-## Implemented Features (Part 1)
+## Implemented Features (Parts 1 & 2)
 
 - **Native Windows Desktop Window (`PySide6`)**:
-  - Visible application window with taskbar presence, minimize/maximize/close controls, and smooth resizing.
+  - Visible application window with taskbar presence, minimize/maximize/restore/close controls, and responsive resizing.
   - Single-instance Windows mutex guard to prevent accidental duplicate instances.
-- **Futuristic Dark Orbital UI**:
+- **Futuristic Dark Orbital UI (Part 2 Upgraded)**:
   - Header with ORBIT AI branding, SVG logo, live system status badge, and Settings shortcut.
-  - Animated holographic Central AI Core with dual orbital rings and state indicators.
-  - Navigation Sidebar (`Dashboard`, `Conversation`, `Activity`, `Integrations (Soon)`, `Settings`).
-  - Command input bar with `Send` and `Mic (Part 3)` placeholder.
-  - Persistent Conversation panel and Activity & System Status panel.
+  - Multi-ring animated holographic AI Core with micro-particles and distinct visual animations for all `AppState` states (`IDLE`, `LISTENING`, `THINKING`, `EXECUTING`, `WAITING_FOR_APPROVAL`, `COMPLETED`, `ERROR`).
+  - Automatic animation pause when minimized or toggled off in Settings.
+  - Navigation Sidebar (`Dashboard`, `Conversation`, `Activity`, `Integrations`, `Settings`) with smooth page transitions.
+  - Dashboard **Quick Actions** (`Open Browser`, `Open File Explorer`, `Open VS Code`, `Take Screenshot`, `System Information`) backed by safe Windows operations.
+  - Live **System Health** telemetry (Windows RAM, Disk, OS & CPU cores) alongside system notifications and recent activity.
+  - Upgraded **Conversation** panel with distinct user/ORBIT styling, message timestamps, thinking indicator, auto-scroll, and confirmation-protected Clear History.
+  - Upgraded **Command Bar** with Clear input button, Enter-to-send, and explicit `Mic (Coming in Part 3)` notice.
+  - Functional **Settings Page** with selectable themes (`Dark Orbital`, `Midnight Cyan`, `Deep Cobalt`), Windows startup preference, sound effects toggle, animation toggle, data folder shortcut, and conversation clearing.
 - **SQLite Persistence Layer**:
   - Automatically initialized in `%LOCALAPPDATA%\ORBIT-AI\data\orbit_ai.db`.
   - Schema versioning (`schema_migrations`) plus `app_settings`, `activity_logs`, and `conversations` tables using parameterized SQL queries.
@@ -134,7 +138,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for detailed component boundari
 ## Future Development Roadmap
 
 - **Part 1:** Project Foundation *(Completed)*
-- **Part 2:** Advanced Futuristic UI
+- **Part 2:** Futuristic UI & Interface Upgrade *(Completed)*
 - **Part 3:** Voice Engine and Wake Word
 - **Part 4:** AI Reasoning Engine
 - **Part 5:** Windows Desktop Automation
