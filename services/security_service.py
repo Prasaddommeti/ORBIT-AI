@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes
+import os
 import re
 import sys
 from abc import ABC, abstractmethod
@@ -120,8 +121,8 @@ class WindowsCredentialStore(CredentialStoreInterface):
     _CRED_TYPE_GENERIC = 1
     _CRED_PERSIST_LOCAL_MACHINE = 2
 
-    def __init__(self, namespace: str = "ORBIT-AI") -> None:
-        self.namespace = namespace
+    def __init__(self, namespace: str | None = None) -> None:
+        self.namespace = namespace or os.environ.get("ORBIT_AI_CREDENTIAL_NAMESPACE", "ORBIT-AI")
 
     def _target_name(self, reference: str) -> str:
         clean = reference.strip()

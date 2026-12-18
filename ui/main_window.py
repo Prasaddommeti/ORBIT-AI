@@ -315,6 +315,7 @@ class MainWindow(QMainWindow):
         vc.mic_test_finished.connect(self.settings_page.set_mic_test_result)
         vc.model_download_progress.connect(self.settings_page.set_model_download_progress)
         vc.model_download_finished.connect(self.settings_page.set_model_download_result)
+        self.controller.ai_engine.connection_tested.connect(self._on_ai_connection_tested)
 
     def _on_quick_action_triggered(self, action_id: str) -> None:
         result = self.controller.execute_quick_action(action_id)
@@ -354,7 +355,8 @@ class MainWindow(QMainWindow):
         self.dashboard_conversation.load_messages(conversations)
         self.full_conversation.load_messages(conversations)
         self._refresh_voice_hardware_lists()
-        self.settings_page.set_api_key_status(self.controller.get_ai_api_key_status())
+        self.settings_page.set_api_key_status(self.controller.get_ai_api_key_status("gemini"), provider="gemini")
+        self.settings_page.set_api_key_status(self.controller.get_ai_api_key_status("openai"), provider="openai")
         self._on_settings_updated(self.controller.settings.to_public_dict())
         self._sync_status_widgets(self.controller.state, self.controller.status_message)
 
@@ -370,19 +372,32 @@ class MainWindow(QMainWindow):
         )
         return reply == QMessageBox.StandardButton.Yes
 
-    def _on_save_api_key(self, raw_key: str) -> None:
+    def _on_save_api_key(self, provider: str, raw_key: str) -> None:
         try:
-            self.controller.save_ai_api_key(raw_key)
-            self.settings_page.set_api_key_status(self.controller.get_ai_api_key_status())
+            self.controller.save_ai_api_key(raw_key, provider=provider)
+            self.settings_page.set_api_key_status(
+                self.controller.get_ai_api_key_status(provider),
+                provider=provider,
+            )
         except Exception as exc:
             QMessageBox.warning(self, "Credential Error", f"Could not store API key securely:\n{exc}")
 
-    def _on_clear_api_key(self) -> None:
-        self.controller.clear_ai_api_key()
-        self.settings_page.set_api_key_status(self.controller.get_ai_api_key_status())
+    def _on_clear_api_key(self, provider: str) -> None:
+        self.controller.clear_ai_api_key(provider=provider)
+        self.settings_page.set_api_key_status(
+            self.controller.get_ai_api_key_status(provider),
+            provider=provider,
+        )
 
     def _on_test_ai_connection(self) -> None:
-        ok, message, _models = self.controller.test_ai_connection()
+        self.controller.test_ai_connection_async()
+
+    def _on_ai_connection_tested(self, ok: bool, message: str, models: list[str]) -> None:
+        if ok and models and any("gemini" in m.lower() for m in models):
+            self.settings_page.populate_gemini_models(
+                models,
+                self.controller.settings.ai_provider.gemini_model,
+            )
         self.settings_page.set_ai_connection_result(ok, message)
 
     def _open_memory_manager(self) -> None:

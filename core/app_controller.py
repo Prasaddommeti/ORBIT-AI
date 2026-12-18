@@ -192,6 +192,7 @@ class AppController:
             "stt_provider": self.settings.stt_provider,
             "log_level": self.settings.log_level,
             "ai_provider": self.settings.ai_provider.provider_name,
+            "ai_gemini_model": self.settings.ai_provider.gemini_model,
             "ai_model": self.settings.ai_provider.model_name,
             "ai_endpoint_url": self.settings.ai_provider.endpoint_url,
             "ai_ollama_endpoint_url": self.settings.ai_provider.ollama_endpoint_url,
@@ -245,6 +246,8 @@ class AppController:
         ai_provider = persisted.get("ai_provider")
         if ai_provider in AVAILABLE_AI_PROVIDERS:
             ai_cfg.provider_name = ai_provider
+        if persisted.get("ai_gemini_model"):
+            ai_cfg.gemini_model = persisted["ai_gemini_model"]
         if persisted.get("ai_model"):
             ai_cfg.model_name = persisted["ai_model"]
         if persisted.get("ai_endpoint_url"):
@@ -298,11 +301,12 @@ class AppController:
     def _is_ai_provider_ready(self) -> bool:
         """Return True if an async AI reasoning provider should handle the request."""
         cfg = self.settings.ai_provider
-        if cfg.provider_name == "ollama":
+        if cfg.provider_name in {"gemini", "openai", "ollama"}:
             return True
-        if cfg.provider_name == "openai":
-            return True
-        return self.ai_engine.openai_provider.is_configured()
+        return (
+            self.ai_engine.gemini_provider.is_configured()
+            or self.ai_engine.openai_provider.is_configured()
+        )
 
     def submit_command(self, raw_text: str) -> bool:
         """Validate, persist, and route a user message through AI reasoning or safe fallback."""
@@ -538,21 +542,26 @@ class AppController:
         self._record_activity("INFO", "MEMORY", f"Cleared {removed} memory entry(ies).", self._state.value)
         return removed
 
-    def save_ai_api_key(self, raw_key: str) -> None:
-        self.ai_engine.save_api_key(raw_key)
-        self._record_activity("INFO", "SECURITY", "Saved AI API key to Windows Credential Manager.", self._state.value)
-        self.events.notification_raised.emit("INFO", "API key saved securely to Windows Credential Manager.")
+    def save_ai_api_key(self, raw_key: str, provider: str = "openai") -> None:
+        self.ai_engine.save_api_key(raw_key, provider=provider)
+        label = "Gemini" if provider == "gemini" else "OpenAI"
+        self._record_activity("INFO", "SECURITY", f"Saved {label} API key to Windows Credential Manager.", self._state.value)
+        self.events.notification_raised.emit("INFO", f"{label} API key saved securely to Windows Credential Manager.")
 
-    def clear_ai_api_key(self) -> None:
-        self.ai_engine.clear_api_key()
-        self._record_activity("INFO", "SECURITY", "Removed AI API key from Windows Credential Manager.", self._state.value)
-        self.events.notification_raised.emit("INFO", "Stored API key removed.")
+    def clear_ai_api_key(self, provider: str = "openai") -> None:
+        self.ai_engine.clear_api_key(provider=provider)
+        label = "Gemini" if provider == "gemini" else "OpenAI"
+        self._record_activity("INFO", "SECURITY", f"Removed {label} API key from Windows Credential Manager.", self._state.value)
+        self.events.notification_raised.emit("INFO", f"Stored {label} API key removed.")
 
-    def get_ai_api_key_status(self) -> str:
-        return self.ai_engine.get_api_key_status()
+    def get_ai_api_key_status(self, provider: str = "openai") -> str:
+        return self.ai_engine.get_api_key_status(provider=provider)
 
     def test_ai_connection(self) -> tuple[bool, str, list[str]]:
         return self.ai_engine.test_provider_connection()
+
+    def test_ai_connection_async(self) -> None:
+        self.ai_engine.test_provider_connection_async()
 
     def _speak_if_active(self, text: str) -> None:
         if not self._shutting_down and self.settings.voice_output_enabled:
@@ -677,6 +686,11 @@ class AppController:
                 raise ValueError(f"Unsupported AI provider: {provider}")
             ai_cfg.provider_name = provider
             self.db_manager.set_setting("ai_provider", provider)
+
+        if "ai_gemini_model" in updates:
+            model = str(updates["ai_gemini_model"]).strip()
+            ai_cfg.gemini_model = model
+            self.db_manager.set_setting("ai_gemini_model", model)
 
         if "ai_model" in updates:
             model = str(updates["ai_model"]).strip()

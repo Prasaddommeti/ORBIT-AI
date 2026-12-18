@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from services.audio_manager import AudioDeviceInfo, MicrophoneTestResult
+from services.gemini_provider import RECOMMENDED_GEMINI_MODELS
 from services.text_to_speech import VoiceInfo
 from ui.theme import PALETTE, THEMES
 
@@ -37,8 +38,8 @@ class SettingsPageWidget(QWidget):
     test_microphone_requested = Signal()
     refresh_devices_requested = Signal()
     download_model_requested = Signal()
-    save_api_key_requested = Signal(str)
-    clear_api_key_requested = Signal()
+    save_api_key_requested = Signal(str, str)  # (provider, raw_key)
+    clear_api_key_requested = Signal(str)  # (provider)
     test_ai_connection_requested = Signal()
     manage_memories_requested = Signal()
 
@@ -246,7 +247,8 @@ class SettingsPageWidget(QWidget):
         provider_lbl = QLabel("AI Provider")
         provider_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600;")
         self.ai_provider_combo = QComboBox()
-        self.ai_provider_combo.addItem("Auto (Key / Ollama Fallback)", userData="unconfigured")
+        self.ai_provider_combo.addItem("Auto (Gemini Primary / Fallback)", userData="unconfigured")
+        self.ai_provider_combo.addItem("Google Gemini (Primary)", userData="gemini")
         self.ai_provider_combo.addItem("OpenAI / Compatible API", userData="openai")
         self.ai_provider_combo.addItem("Ollama (Local AI)", userData="ollama")
         self.ai_provider_combo.currentIndexChanged.connect(self._on_ai_provider_changed)
@@ -255,8 +257,42 @@ class SettingsPageWidget(QWidget):
         provider_row.addWidget(self.ai_provider_combo)
         ai_layout.addLayout(provider_row)
 
+        gemini_model_row = QHBoxLayout()
+        gemini_model_lbl = QLabel("Gemini Model")
+        gemini_model_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600; min-width: 150px;")
+        self.gemini_model_combo = QComboBox()
+        self.gemini_model_combo.setEditable(True)
+        for gm in RECOMMENDED_GEMINI_MODELS:
+            self.gemini_model_combo.addItem(gm, userData=gm)
+        self.gemini_model_combo.currentTextChanged.connect(self._on_gemini_model_changed)
+        gemini_model_row.addWidget(gemini_model_lbl)
+        gemini_model_row.addWidget(self.gemini_model_combo, stretch=1)
+        ai_layout.addLayout(gemini_model_row)
+
+        gemini_key_row = QHBoxLayout()
+        gemini_key_lbl = QLabel("Gemini API Key (Vault)")
+        gemini_key_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600; min-width: 150px;")
+        self.gemini_key_edit = QLineEdit()
+        self.gemini_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.gemini_key_edit.setPlaceholderText("Enter Google Gemini API key (Windows Credential Manager)")
+        self.save_gemini_key_btn = QPushButton("Save Key")
+        self.save_gemini_key_btn.setObjectName("PrimaryButton")
+        self.save_gemini_key_btn.clicked.connect(self._on_save_gemini_key)
+        self.clear_gemini_key_btn = QPushButton("Clear Key")
+        self.clear_gemini_key_btn.setObjectName("DangerOutlineButton")
+        self.clear_gemini_key_btn.clicked.connect(self._on_clear_gemini_key)
+        gemini_key_row.addWidget(gemini_key_lbl)
+        gemini_key_row.addWidget(self.gemini_key_edit, stretch=1)
+        gemini_key_row.addWidget(self.save_gemini_key_btn)
+        gemini_key_row.addWidget(self.clear_gemini_key_btn)
+        ai_layout.addLayout(gemini_key_row)
+
+        self.gemini_key_status_label = QLabel("Gemini Key Status: Not configured")
+        self.gemini_key_status_label.setObjectName("SecondaryText")
+        ai_layout.addWidget(self.gemini_key_status_label)
+
         model_row = QHBoxLayout()
-        model_lbl = QLabel("Primary Model")
+        model_lbl = QLabel("OpenAI Model")
         model_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600; min-width: 150px;")
         self.ai_model_edit = QLineEdit()
         self.ai_model_edit.setPlaceholderText("gpt-4o-mini")
@@ -268,7 +304,7 @@ class SettingsPageWidget(QWidget):
         ai_layout.addLayout(model_row)
 
         endpoint_row = QHBoxLayout()
-        endpoint_lbl = QLabel("API Endpoint URL")
+        endpoint_lbl = QLabel("OpenAI Endpoint URL")
         endpoint_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600; min-width: 150px;")
         self.ai_endpoint_edit = QLineEdit()
         self.ai_endpoint_edit.setPlaceholderText("https://api.openai.com/v1")
@@ -280,13 +316,13 @@ class SettingsPageWidget(QWidget):
         ai_layout.addLayout(endpoint_row)
 
         key_row = QHBoxLayout()
-        key_lbl = QLabel("API Key (Windows Vault)")
+        key_lbl = QLabel("OpenAI API Key (Vault)")
         key_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600; min-width: 150px;")
         self.api_key_edit = QLineEdit()
         self.api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.api_key_edit.setPlaceholderText("Enter API key (stored in Windows Credential Manager)")
+        self.api_key_edit.setPlaceholderText("Enter OpenAI-compatible key (Windows Credential Manager)")
         self.save_key_btn = QPushButton("Save Key")
-        self.save_key_btn.setObjectName("PrimaryButton")
+        self.save_key_btn.setObjectName("SecondaryIconButton")
         self.save_key_btn.clicked.connect(self._on_save_api_key)
         self.clear_key_btn = QPushButton("Clear Key")
         self.clear_key_btn.setObjectName("DangerOutlineButton")
@@ -297,7 +333,7 @@ class SettingsPageWidget(QWidget):
         key_row.addWidget(self.clear_key_btn)
         ai_layout.addLayout(key_row)
 
-        self.api_key_status_label = QLabel("API Key Status: Not configured")
+        self.api_key_status_label = QLabel("OpenAI Key Status: Not configured")
         self.api_key_status_label.setObjectName("SecondaryText")
         ai_layout.addWidget(self.api_key_status_label)
 
@@ -497,8 +533,28 @@ class SettingsPageWidget(QWidget):
         self.voice_test_status.setStyleSheet(f"color: {color}; font-size: 12px;")
         self.voice_test_status.setText(result.message)
 
-    def set_api_key_status(self, status_text: str) -> None:
-        self.api_key_status_label.setText(f"API Key Status: {status_text}")
+    def set_api_key_status(self, status_text: str, provider: str = "openai") -> None:
+        if provider == "gemini":
+            self.gemini_key_status_label.setText(f"Gemini Key Status: {status_text}")
+        else:
+            self.api_key_status_label.setText(f"OpenAI Key Status: {status_text}")
+
+    def populate_gemini_models(self, models: list[str], selected: str) -> None:
+        """Refresh Gemini model dropdown from discovered models while preserving selection."""
+        if not models:
+            return
+        self._loading = True
+        try:
+            self.gemini_model_combo.clear()
+            for model in models:
+                self.gemini_model_combo.addItem(model, userData=model)
+            idx = self.gemini_model_combo.findText(selected)
+            if idx >= 0:
+                self.gemini_model_combo.setCurrentIndex(idx)
+            elif selected:
+                self.gemini_model_combo.setCurrentText(selected)
+        finally:
+            self._loading = False
 
     def set_ai_connection_result(self, ok: bool, message: str) -> None:
         self.test_ai_btn.setEnabled(True)
@@ -549,6 +605,12 @@ class SettingsPageWidget(QWidget):
             ai_idx = self.ai_provider_combo.findData(ai_provider)
             if ai_idx >= 0:
                 self.ai_provider_combo.setCurrentIndex(ai_idx)
+            gemini_model = str(public_settings.get("ai_gemini_model", "gemini-3.5-flash-lite"))
+            gm_idx = self.gemini_model_combo.findText(gemini_model)
+            if gm_idx >= 0:
+                self.gemini_model_combo.setCurrentIndex(gm_idx)
+            else:
+                self.gemini_model_combo.setCurrentText(gemini_model)
             self.ai_model_edit.setText(str(public_settings.get("ai_model", "gpt-4o-mini")))
             self.ai_endpoint_edit.setText(str(public_settings.get("ai_endpoint_url", "https://api.openai.com/v1")))
             self.ollama_model_edit.setText(str(public_settings.get("ai_ollama_model", "llama3.2")))
@@ -630,17 +692,33 @@ class SettingsPageWidget(QWidget):
     def _commit_temp(self) -> None:
         self._emit_update({"ai_temperature": round(self.temp_slider.value() / 100.0, 2)})
 
+    def _on_gemini_model_changed(self, text: str) -> None:
+        if not self._loading and text.strip():
+            self._emit_update({"ai_gemini_model": text.strip()})
+
+    def _on_save_gemini_key(self) -> None:
+        key = self.gemini_key_edit.text().strip()
+        if not key:
+            QMessageBox.warning(self, "Gemini API Key", "Enter a non-empty Gemini API key before saving.")
+            return
+        self.gemini_key_edit.clear()
+        self.save_api_key_requested.emit("gemini", key)
+
+    def _on_clear_gemini_key(self) -> None:
+        self.gemini_key_edit.clear()
+        self.clear_api_key_requested.emit("gemini")
+
     def _on_save_api_key(self) -> None:
         key = self.api_key_edit.text().strip()
         if not key:
             QMessageBox.warning(self, "API Key", "Enter a non-empty API key before saving.")
             return
         self.api_key_edit.clear()
-        self.save_api_key_requested.emit(key)
+        self.save_api_key_requested.emit("openai", key)
 
     def _on_clear_api_key(self) -> None:
         self.api_key_edit.clear()
-        self.clear_api_key_requested.emit()
+        self.clear_api_key_requested.emit("openai")
 
     def _on_test_ai_clicked(self) -> None:
         self.test_ai_btn.setEnabled(False)

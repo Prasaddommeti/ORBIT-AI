@@ -13,7 +13,7 @@ APP_IDENTIFIER = "OrbitAI.DesktopAssistant"
 DEFAULT_THEME = "dark_orbital"
 AVAILABLE_THEMES = ("dark_orbital", "midnight_cyan", "deep_cobalt")
 AVAILABLE_STT_PROVIDERS = ("offline_vosk", "online_google")
-AVAILABLE_AI_PROVIDERS = ("unconfigured", "openai", "ollama")
+AVAILABLE_AI_PROVIDERS = ("unconfigured", "gemini", "openai", "ollama")
 VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 
 
@@ -37,6 +37,8 @@ class AIProviderConfig:
     """Non-secret configuration for ORBIT AI's hybrid reasoning engine (Part 4)."""
 
     provider_name: str = "unconfigured"
+    gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_credential_reference: str = "gemini_api_key"  # Windows Credential Manager key; never raw secret.
     model_name: str = "gpt-4o-mini"
     endpoint_url: str = "https://api.openai.com/v1"
     credential_reference: str = "openai_api_key"  # Windows Credential Manager key; never a raw secret.
@@ -124,6 +126,7 @@ class AppSettings:
             "models_dir": str(self.models_dir),
             "log_level": self.log_level,
             "ai_provider": self.ai_provider.provider_name,
+            "ai_gemini_model": self.ai_provider.gemini_model,
             "ai_model": self.ai_provider.model_name,
             "ai_endpoint_url": self.ai_provider.endpoint_url,
             "ai_ollama_endpoint_url": self.ai_provider.ollama_endpoint_url,

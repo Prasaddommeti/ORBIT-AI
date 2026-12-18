@@ -20,6 +20,7 @@ from services.ai_provider import (
     AIToolCall,
 )
 from services.context_manager import ContextManager
+from services.gemini_provider import DEFAULT_GEMINI_MODEL, GeminiProvider
 from services.intent_detector import IntentAnalysis, IntentDetector
 from services.logging_service import get_logger
 from services.ollama_provider import OllamaProvider
@@ -48,11 +49,15 @@ class _AIWorker(QObject):
         tools_schema: list[dict[str, Any]],
         tool_registry: ToolRegistry,
         message_id: str,
+        gemini_provider: AIProviderInterface | None = None,
+        openai_provider: AIProviderInterface | None = None,
     ) -> None:
         super().__init__()
         self._settings = settings
         self._primary = primary
         self._fallback = fallback
+        self._gemini = gemini_provider
+        self._openai = openai_provider
         self._messages = list(messages)
         self._tools_schema = tools_schema
         self._tool_registry = tool_registry
@@ -74,14 +79,18 @@ class _AIWorker(QObject):
 
     def _select_provider_and_model(self) -> tuple[AIProviderInterface, str]:
         cfg = self._settings.ai_provider
+        if cfg.provider_name == "gemini":
+            return self._primary, cfg.gemini_model or DEFAULT_GEMINI_MODEL
         if cfg.provider_name == "ollama":
             return self._primary, cfg.ollama_model or "llama3.2"
         if cfg.provider_name == "openai":
             return self._primary, cfg.model_name or "gpt-4o-mini"
 
-        # Auto-select when "unconfigured": prefer configured OpenAI key, else reachable Ollama
-        if isinstance(self._primary, OpenAIProvider) and self._primary.is_configured():
-            return self._primary, cfg.model_name or "gpt-4o-mini"
+        # Auto-select when "unconfigured": Gemini primary -> OpenAI -> reachable Ollama
+        if self._gemini is not None and self._gemini.is_configured():
+            return self._gemini, cfg.gemini_model or DEFAULT_GEMINI_MODEL
+        if self._openai is not None and self._openai.is_configured():
+            return self._openai, cfg.model_name or "gpt-4o-mini"
         if (
             self._fallback is not None
             and cfg.ollama_fallback_enabled
@@ -92,7 +101,7 @@ class _AIWorker(QObject):
             return self._fallback, chosen
 
         raise AIAuthenticationError(
-            "No AI provider is configured. Add an OpenAI-compatible API key or configure local Ollama in Settings -> AI Configuration."
+            "No AI provider is configured. Add a Gemini or OpenAI API key, or configure local Ollama in Settings -> AI Configuration."
         )
 
     def _run_provider_round(
@@ -241,6 +250,20 @@ class _AIWorker(QObject):
             self.failed.emit(f"Unexpected AI engine error: {exc}")
 
 
+class _ConnectionTestWorker(QObject):
+    """QThread worker verifying provider connectivity off the Qt UI thread."""
+
+    completed = Signal(bool, str, list)
+
+    def __init__(self, engine: AIEngine) -> None:
+        super().__init__()
+        self._engine = engine
+
+    def run(self) -> None:
+        ok, msg, models = self._engine.test_provider_connection()
+        self.completed.emit(ok, msg, models)
+
+
 class AIEngine(QObject):
     """Coordinates hybrid AI providers, context/memory, intent detection, and streaming."""
 
@@ -260,6 +283,7 @@ class AIEngine(QObject):
         tool_registry: ToolRegistry,
         intent_detector: IntentDetector | None = None,
         credential_store: CredentialStoreInterface | None = None,
+        gemini_provider: GeminiProvider | None = None,
         openai_provider: OpenAIProvider | None = None,
         ollama_provider: OllamaProvider | None = None,
         parent: QObject | None = None,
@@ -272,6 +296,10 @@ class AIEngine(QObject):
         self.credential_store = credential_store or WindowsCredentialStore()
         self._logger = get_logger("ai_engine")
 
+        self.gemini_provider = gemini_provider or GeminiProvider(
+            credential_store=self.credential_store,
+            credential_reference=settings.ai_provider.gemini_credential_reference or "gemini_api_key",
+        )
         self.openai_provider = openai_provider or OpenAIProvider(
             credential_store=self.credential_store,
             credential_reference=settings.ai_provider.credential_reference or "openai_api_key",
@@ -283,6 +311,8 @@ class AIEngine(QObject):
 
         self._thread: QThread | None = None
         self._worker: _AIWorker | None = None
+        self._conn_thread: QThread | None = None
+        self._conn_worker: _ConnectionTestWorker | None = None
         self._shutting_down = False
 
     @property
@@ -299,18 +329,26 @@ class AIEngine(QObject):
             settings.ai_provider.ollama_endpoint_url.rstrip("/") or "http://127.0.0.1:11434"
         )
 
-    def get_api_key_status(self) -> str:
+    def get_api_key_status(self, provider: str = "openai") -> str:
         """Return a safe non-secret description of API key configuration."""
+        if provider == "gemini":
+            return self.gemini_provider.key_source_label()
         return self.openai_provider.key_source_label()
 
-    def save_api_key(self, raw_key: str) -> None:
+    def save_api_key(self, raw_key: str, provider: str = "openai") -> None:
         """Store API key securely in Windows Credential Manager (never SQLite or logs)."""
-        ref = self.settings.ai_provider.credential_reference or "openai_api_key"
+        if provider == "gemini":
+            ref = self.settings.ai_provider.gemini_credential_reference or "gemini_api_key"
+        else:
+            ref = self.settings.ai_provider.credential_reference or "openai_api_key"
         self.credential_store.set_secret(ref, raw_key)
 
-    def clear_api_key(self) -> None:
+    def clear_api_key(self, provider: str = "openai") -> None:
         """Remove stored API key from Windows Credential Manager."""
-        ref = self.settings.ai_provider.credential_reference or "openai_api_key"
+        if provider == "gemini":
+            ref = self.settings.ai_provider.gemini_credential_reference or "gemini_api_key"
+        else:
+            ref = self.settings.ai_provider.credential_reference or "openai_api_key"
         self.credential_store.delete_secret(ref)
 
     def test_provider_connection(self) -> tuple[bool, str, list[str]]:
@@ -322,9 +360,22 @@ class AIEngine(QObject):
             self.connection_tested.emit(ok, msg, models)
             return ok, msg, models
 
+        if cfg.provider_name == "gemini" or (
+            cfg.provider_name == "unconfigured" and self.gemini_provider.is_configured()
+        ):
+            ok, msg = self.gemini_provider.test_connection(cfg.gemini_model)
+            models: list[str] = []
+            if ok:
+                try:
+                    models = self.gemini_provider.list_models()
+                except AIProviderError:
+                    models = []
+            self.connection_tested.emit(ok, msg, models)
+            return ok, msg, models
+
         if cfg.provider_name == "openai" or self.openai_provider.is_configured():
             ok, msg = self.openai_provider.test_connection(cfg.model_name)
-            models: list[str] = []
+            models = []
             if ok:
                 try:
                     models = self.openai_provider.list_models()
@@ -337,13 +388,33 @@ class AIEngine(QObject):
         ok, msg = self.ollama_provider.test_connection(cfg.ollama_model)
         if ok:
             models = self.ollama_provider.list_models()
-            info = f"OpenAI key not set, but local Ollama is ready ({len(models)} model(s))."
+            info = f"Cloud API key not set, but local Ollama is ready ({len(models)} model(s))."
             self.connection_tested.emit(True, info, models)
             return True, info, models
 
-        summary = "No OpenAI API key configured and local Ollama is not running."
+        summary = "No Gemini or OpenAI API key configured and local Ollama is not running."
         self.connection_tested.emit(False, summary, [])
         return False, summary, []
+
+    def test_provider_connection_async(self) -> None:
+        """Run provider connection test on a background QThread without blocking the UI."""
+        if self._conn_thread is not None and self._conn_thread.isRunning():
+            return
+        thread = QThread(self)
+        worker = _ConnectionTestWorker(self)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.completed.connect(thread.quit)
+        thread.finished.connect(worker.deleteLater)
+        thread.finished.connect(lambda t=thread: self._clear_conn_refs(t))
+        self._conn_thread = thread
+        self._conn_worker = worker
+        thread.start()
+
+    def _clear_conn_refs(self, finished_thread: QThread) -> None:
+        if self._conn_thread is finished_thread:
+            self._conn_thread = None
+            self._conn_worker = None
 
     def analyze_intent(self, text: str) -> IntentAnalysis:
         """Classify a user request using IntentDetector."""
@@ -375,8 +446,11 @@ class AIEngine(QObject):
         if cfg.provider_name == "ollama":
             primary: AIProviderInterface = self.ollama_provider
             fallback: AIProviderInterface | None = None
-        else:
+        elif cfg.provider_name == "openai":
             primary = self.openai_provider
+            fallback = self.ollama_provider
+        else:
+            primary = self.gemini_provider
             fallback = self.ollama_provider
 
         thread = QThread(self)
@@ -388,6 +462,8 @@ class AIEngine(QObject):
             tools_schema=self.tool_registry.to_openai_tools(),
             tool_registry=self.tool_registry,
             message_id=message_id,
+            gemini_provider=self.gemini_provider,
+            openai_provider=self.openai_provider,
         )
         worker.moveToThread(thread)
 
@@ -429,10 +505,15 @@ class AIEngine(QObject):
             include_current_user_message=True,
         )
         cfg = self.settings.ai_provider
-        provider: AIProviderInterface = (
-            self.ollama_provider if cfg.provider_name == "ollama" else self.openai_provider
-        )
-        model = cfg.ollama_model if cfg.provider_name == "ollama" else cfg.model_name
+        if cfg.provider_name == "ollama":
+            provider: AIProviderInterface = self.ollama_provider
+            model = cfg.ollama_model
+        elif cfg.provider_name == "openai":
+            provider = self.openai_provider
+            model = cfg.model_name
+        else:
+            provider = self.gemini_provider
+            model = cfg.gemini_model or DEFAULT_GEMINI_MODEL
         chunks = [
             c.delta_text
             for c in provider.stream_chat(
@@ -455,6 +536,7 @@ class AIEngine(QObject):
         """Cancel active AI requests and wait cleanly for worker thread exit."""
         self._shutting_down = True
         self.cancel_active_request()
-        if self._thread is not None and self._thread.isRunning():
-            self._thread.quit()
-            self._thread.wait(2500)
+        for thread in (self._thread, self._conn_thread):
+            if thread is not None and thread.isRunning():
+                thread.quit()
+                thread.wait(2500)

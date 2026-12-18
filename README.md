@@ -17,9 +17,9 @@ This repository currently implements **Part 1 (Project Foundation)**, **Part 2 (
   - Navigation Sidebar (`Dashboard`, `Conversation`, `Activity`, `Integrations`, `Settings`), multi-theme selector, Quick Actions, and live Windows System Health telemetry.
 - **Voice Intelligence & Speech Interface (Part 3)**:
   - Offline-first Vosk speech-to-text + optional explicit online Google Speech, native Windows `QtTextToSpeech` (`winrt`/`sapi`), continuous Voice Mode, and 18-bar waveform visualizer.
-- **AI Brain, Reasoning, Memory & Tools (Part 4)**:
-  - **Hybrid Provider Architecture:** OpenAI / OpenAI-compatible SSE streaming provider + local Ollama NDJSON streaming provider with automatic fallback when configured and reachable.
-  - **Secure Credential Storage:** API keys stored in Windows Credential Manager (`advapi32.dll`) or environment variables (`ORBIT_AI_OPENAI_API_KEY` / `OPENAI_API_KEY`) — never hardcoded or saved in plaintext SQLite/logs.
+- **AI Brain, Reasoning, Memory & Tools (Part 4 + Gemini Integration)**:
+  - **Hybrid Provider Architecture:** Google Gemini primary provider via the official `google-genai` SDK (`gemini-3.5-flash-lite` default with selectable Gemini models), plus OpenAI / OpenAI-compatible SSE streaming provider and local Ollama NDJSON streaming provider with automatic fallback when configured and reachable.
+  - **Secure Credential Storage:** API keys stored in Windows Credential Manager (`advapi32.dll`) or environment variables (`ORBIT_AI_GEMINI_API_KEY` / `GEMINI_API_KEY` / `GOOGLE_API_KEY`, `ORBIT_AI_OPENAI_API_KEY` / `OPENAI_API_KEY`) — never hardcoded or saved in plaintext SQLite/logs.
   - **Streaming & Cancellation:** Non-blocking `QThread` streaming directly into the Conversation panel with instant `Cancel AI` support.
   - **Short-Term & Long-Term Memory:** Bounded conversational context plus SQLite `memories` table (`schema v2`) with user-approved saving and full `MemoryManagerDialog` inspection/edit/delete UI.
   - **Intent Detection & Allow-Listed Tools:** `IntentDetector` + `ToolRegistry` (`get_system_info`, `open_browser`, `open_file_explorer`, `take_screenshot`, `save_memory`) with `WAITING_FOR_APPROVAL` confirmation prompts and zero arbitrary shell execution.
@@ -117,6 +117,7 @@ ORBIT-AI/
 │   ├── ai_provider.py
 │   ├── audio_manager.py
 │   ├── context_manager.py
+│   ├── gemini_provider.py
 │   ├── intent_detector.py
 │   ├── logging_service.py
 │   ├── memory_manager.py
@@ -136,6 +137,7 @@ ORBIT-AI/
 │   ├── conftest.py
 │   ├── test_ai_part4.py
 │   ├── test_database.py
+│   ├── test_gemini_provider.py
 │   ├── test_settings.py
 │   ├── test_startup.py
 │   ├── test_ui_part2.py

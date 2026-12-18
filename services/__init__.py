@@ -15,6 +15,7 @@ from services.ai_provider import (
 )
 from services.audio_manager import AudioDeviceError, AudioDeviceInfo, AudioManager, MicrophoneTestResult
 from services.context_manager import ContextManager
+from services.gemini_provider import DEFAULT_GEMINI_MODEL, RECOMMENDED_GEMINI_MODELS, GeminiProvider
 from services.intent_detector import IntentAnalysis, IntentDetector, IntentType
 from services.logging_service import get_logger, initialize_logging, install_exception_hook, shutdown_logging
 from services.memory_manager import MemoryManager, MemoryRecord
@@ -59,6 +60,8 @@ __all__ = [
     "AudioManager",
     "ContextManager",
     "CredentialStoreInterface",
+    "DEFAULT_GEMINI_MODEL",
+    "GeminiProvider",
     "IntentAnalysis",
     "IntentDetector",
     "IntentType",
@@ -70,6 +73,7 @@ __all__ = [
     "OpenAIProvider",
     "QuickActionResult",
     "QuickActionsService",
+    "RECOMMENDED_GEMINI_MODELS",
     "SingleInstanceGuard",
     "SpeechRecognitionResult",
     "SpeechToTextService",
