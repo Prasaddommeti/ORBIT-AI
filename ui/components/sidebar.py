@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QButtonGroup, QFrame, QLabel, QPushButton, QVBoxLayout, QWidget
 
@@ -14,6 +16,7 @@ NAV_ITEMS = [
     ("activity", "Activity"),
     ("integrations", "Integrations"),
     ("settings", "Settings"),
+    ("about", "About"),
 ]
 
 
@@ -22,10 +25,11 @@ class SidebarWidget(QFrame):
 
     section_selected = Signal(str)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, assets_dir: Path | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("SidebarFrame")
         self.setFixedWidth(210)
+        self._assets_dir = assets_dir
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 18, 14, 16)

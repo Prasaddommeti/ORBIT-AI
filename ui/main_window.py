@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, Qt, QTimer
-from PySide6.QtGui import QAction, QCloseEvent, QIcon, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QCloseEvent, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QFrame,
     QGraphicsOpacityEffect,
@@ -28,6 +28,7 @@ from core.app_controller import AppController
 from core.state import STATE_METADATA, AppState
 from services.security_service import activate_window_hwnd
 from ui.components import (
+    AboutPageWidget,
     AICoreWidget,
     CommandInputWidget,
     ConversationPanelWidget,
@@ -57,9 +58,14 @@ class MainWindow(QMainWindow):
         self.resize(1280, 820)
         self.setStyleSheet(build_stylesheet(controller.settings.theme))
 
-        logo_path = self.assets_dir / "icons" / "orbit_logo.svg"
+        logo_path = self.assets_dir / "icons" / "orbit_logo.ico"
+        if not logo_path.exists():
+            logo_path = self.assets_dir / "icons" / "orbit_logo_icon.png"
+        if not logo_path.exists():
+            logo_path = self.assets_dir / "icons" / "orbit_logo.svg"
         if logo_path.exists():
             self.setWindowIcon(QIcon(str(logo_path)))
+        self.logo_path = logo_path
 
         self._section_indices: dict[str, int] = {}
         self._page_transition: QPropertyAnimation | None = None
@@ -102,7 +108,7 @@ class MainWindow(QMainWindow):
         body_layout.setContentsMargins(0, 0, 0, 0)
         body_layout.setSpacing(0)
 
-        self.sidebar = SidebarWidget(self)
+        self.sidebar = SidebarWidget(self, assets_dir=self.assets_dir)
         body_layout.addWidget(self.sidebar)
 
         self.stack = QStackedWidget(self)
@@ -121,23 +127,28 @@ class MainWindow(QMainWindow):
         layout.setSpacing(14)
 
         logo_label = QLabel()
-        logo_label.setFixedSize(40, 40)
-        if logo_path.exists():
-            logo_label.setPixmap(QIcon(str(logo_path)).pixmap(40, 40))
+        logo_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        logo_label.setStyleSheet("background: transparent; border: none;")
+        header_logo_path = self.assets_dir / "images" / "orbit_logo_transparent_sm.png"
+        if not header_logo_path.exists():
+            header_logo_path = self.assets_dir / "images" / "orbit_logo_transparent.png"
+        if not header_logo_path.exists():
+            header_logo_path = self.assets_dir / "images" / "orbit_logo_wordmark.png"
+        if not header_logo_path.exists():
+            header_logo_path = logo_path
+        if header_logo_path.exists():
+            pm = QPixmap(str(header_logo_path))
+            if not pm.isNull():
+                logo_label.setPixmap(
+                    pm.scaledToHeight(48, Qt.TransformationMode.SmoothTransformation)
+                )
+            else:
+                logo_label.setText(self.controller.settings.app_name)
+                logo_label.setObjectName("AppTitle")
         else:
-            logo_label.setText("O")
-            logo_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            logo_label.setText(self.controller.settings.app_name)
+            logo_label.setObjectName("AppTitle")
         layout.addWidget(logo_label)
-
-        brand_layout = QVBoxLayout()
-        brand_layout.setSpacing(1)
-        title_label = QLabel(self.controller.settings.app_name)
-        title_label.setObjectName("AppTitle")
-        tagline_label = QLabel(self.controller.settings.tagline)
-        tagline_label.setObjectName("AppTagline")
-        brand_layout.addWidget(title_label)
-        brand_layout.addWidget(tagline_label)
-        layout.addLayout(brand_layout)
 
         layout.addStretch(1)
 
@@ -223,12 +234,16 @@ class MainWindow(QMainWindow):
         # 5. Functional Settings page
         self.settings_page = SettingsPageWidget(self.controller.settings.to_public_dict(), self)
 
+        # 6. Dedicated About page with official ORBIT AI logo & brand identity
+        self.about_page = AboutPageWidget(self.assets_dir, self)
+
         pages = [
             ("dashboard", dashboard),
             ("conversation", convo_page),
             ("activity", activity_page),
             ("integrations", integrations_page),
             ("settings", self.settings_page),
+            ("about", self.about_page),
         ]
         for section_id, widget in pages:
             idx = self.stack.addWidget(widget)
@@ -624,7 +639,7 @@ class MainWindow(QMainWindow):
         self.full_activity.show_notification(level, message)
 
     def _on_settings_updated(self, public_settings: dict[str, Any]) -> None:
-        theme = str(public_settings.get("theme", "dark_orbital"))
+        theme = str(public_settings.get("theme", "orbit_obsidian"))
         self.setStyleSheet(build_stylesheet(theme))
         animations_enabled = bool(public_settings.get("animations_enabled", True))
         self.ai_core.set_animations_enabled(animations_enabled)

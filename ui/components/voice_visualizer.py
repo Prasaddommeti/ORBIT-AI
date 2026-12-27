@@ -71,9 +71,9 @@ class _WaveformBars(QWidget):
         mid_y = h / 2.0
 
         if self._phase == "error":
-            c1, c2 = QColor(PALETTE["error"]), QColor("#FF758F")
+            c1, c2 = QColor(PALETTE["error"]), QColor("#FF8AA0")
         elif self._phase == "speaking":
-            c1, c2 = QColor("#3B82FF"), QColor("#00E5FF")
+            c1, c2 = QColor("#81349A"), QColor("#DFB148")
         elif self._phase == "listening":
             c1, c2 = QColor(PALETTE["primary_blue"]), QColor(PALETTE["cyan"])
         else:

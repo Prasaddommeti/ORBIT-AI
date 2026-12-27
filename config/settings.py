@@ -8,10 +8,10 @@ from pathlib import Path
 
 APP_NAME = "ORBIT AI"
 APP_TAGLINE = "Your AI. Your Desktop. Your Universe."
-APP_VERSION = "0.4.0"
+APP_VERSION = "0.4.1"
 APP_IDENTIFIER = "OrbitAI.DesktopAssistant"
-DEFAULT_THEME = "dark_orbital"
-AVAILABLE_THEMES = ("dark_orbital", "midnight_cyan", "deep_cobalt")
+DEFAULT_THEME = "orbit_obsidian"
+AVAILABLE_THEMES = ("orbit_obsidian", "orbit_burgundy", "dark_orbital", "midnight_cyan", "deep_cobalt")
 AVAILABLE_STT_PROVIDERS = ("offline_vosk", "online_google")
 AVAILABLE_STT_LANGUAGES = ("en-IN", "en-US", "hi-IN", "te-IN")
 AVAILABLE_AI_PROVIDERS = ("unconfigured", "gemini", "openai", "ollama")

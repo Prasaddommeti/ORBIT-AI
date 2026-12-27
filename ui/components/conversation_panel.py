@@ -39,7 +39,7 @@ def _format_inline_markdown(escaped_line: str) -> str:
     """Format inline code, bold, and italic inside an already HTML-escaped line."""
     line = re.sub(
         r"`([^`\n]+)`",
-        f"<code style='background-color:#0B1526; color:{PALETTE['cyan']}; padding:1px 5px; border-radius:3px;'>\\1</code>",
+        f"<code style='background-color:{PALETTE['code_header_bg']}; color:{PALETTE['cyan']}; padding:1px 5px; border-radius:3px;'>\\1</code>",
         escaped_line,
     )
     line = re.sub(r"\*\*([^\*\n]+)\*\*", r"<b>\1</b>", line)
@@ -164,16 +164,16 @@ def _format_message_html(
         code_escaped = html.escape(code_raw)
         out_fragments.append(
             f"""
-            <div style="background-color:#070E1A; border:1px solid {PALETTE['border']};
+            <div style="background-color:{PALETTE['code_bg']}; border:1px solid {PALETTE['border']};
                         border-radius:7px; margin:6px 0 10px 0; overflow:hidden;">
                 <table width="100%" cellspacing="0" cellpadding="4"
-                       style="background-color:#0D192B; border-bottom:1px solid {PALETTE['border']}; font-size:10px;">
+                       style="background-color:{PALETTE['code_header_bg']}; border-bottom:1px solid {PALETTE['border']}; font-size:10px;">
                     <tr>
                         <td style="color:{PALETTE['text_secondary']}; font-weight:700; padding-left:8px;">{lang.upper()}</td>
                         <td align="right" style="padding-right:8px;">{copy_anchor}</td>
                     </tr>
                 </table>
-                <pre style="margin:0; padding:9px 11px; color:#E6EDF7; font-family:'Cascadia Code','Consolas',monospace;
+                <pre style="margin:0; padding:9px 11px; color:{PALETTE['brand_white']}; font-family:'Cascadia Code','Consolas',monospace;
                             font-size:12px; white-space:pre-wrap;">{code_escaped}</pre>
             </div>
             """
@@ -228,7 +228,7 @@ class ConversationPanelWidget(QFrame):
 
         self.thinking_indicator = QLabel("ORBIT AI is processing input...")
         self.thinking_indicator.setStyleSheet(
-            f"background-color: #112440; color: {PALETTE['cyan']}; "
+            f"background-color: {PALETTE['thinking_bg']}; color: {PALETTE['cyan']}; "
             f"border: 1px solid {PALETTE['primary_blue']}; border-radius: 6px; "
             "padding: 5px 10px; font-size: 11px; font-weight: 600;"
         )
@@ -247,7 +247,7 @@ class ConversationPanelWidget(QFrame):
         self.scroll_to_bottom_btn = QPushButton("↓ Scroll to Bottom", self.feed)
         self.scroll_to_bottom_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.scroll_to_bottom_btn.setStyleSheet(
-            f"QPushButton {{ background-color: #0D1E36; color: {PALETTE['cyan']}; "
+            f"QPushButton {{ background-color: {PALETTE['badge_bg']}; color: {PALETTE['cyan']}; "
             f"border: 1px solid {PALETTE['cyan']}; border-radius: 14px; "
             "padding: 5px 12px; font-size: 11px; font-weight: 700; }"
             f"QPushButton:hover {{ background-color: {PALETTE['primary_blue']}; color: #FFFFFF; }}"
@@ -536,12 +536,12 @@ class ConversationPanelWidget(QFrame):
                         <tr>
                             <td width="18%"></td>
                             <td width="82%" align="right">
-                                <div style="background-color:#13284A;
-                                            border:1px solid #264878;
-                                            border-right:3px solid {PALETTE['primary_blue']};
+                                <div style="background-color:{PALETTE['user_bubble_bg']};
+                                            border:1px solid {PALETTE['user_bubble_border']};
+                                            border-right:3px solid {PALETTE['cyan']};
                                             border-radius:10px;
                                             padding:10px 14px; text-align:left;">
-                                    <div style="color:{PALETTE['primary_blue']}; font-size:11px; font-weight:700; margin-bottom:4px; text-align:right;">
+                                    <div style="color:{PALETTE['cyan']}; font-size:11px; font-weight:700; margin-bottom:4px; text-align:right;">
                                         YOU{ts_html}
                                     </div>
                                     <div style="color:{PALETTE['text_main']}; font-size:13px;">

@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QConicalGradient, QPainter, QPaintEvent, QPen, QRadialGradient
+from PySide6.QtGui import QColor, QConicalGradient, QLinearGradient, QPainter, QPaintEvent, QPen, QRadialGradient
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 from core.state import STATE_METADATA, AppState
@@ -77,21 +77,21 @@ class _OrbitalCanvas(QWidget):
             self._timer.stop()
 
     def _state_colors(self) -> tuple[QColor, QColor]:
-        """Return (primary_ring_color, accent_glow_color) for the active AppState."""
+        """Return (primary_ring_color, accent_glow_color) using the official logo white, pink & purple-gold palette."""
         if self._state == AppState.LISTENING:
-            return QColor("#00D9FF"), QColor("#5CEBFF")
+            return QColor("#FFA87A"), QColor("#F4F4F4")
         if self._state == AppState.THINKING:
-            return QColor("#246BFD"), QColor("#4CE8FF")
+            return QColor("#81349A"), QColor("#A96977")
         if self._state == AppState.EXECUTING:
-            return QColor("#3B82FF"), QColor("#00E5FF")
+            return QColor("#A96977"), QColor("#E2B445")
         if self._state == AppState.WAITING_FOR_APPROVAL:
-            return QColor("#FFB020"), QColor("#FFD166")
+            return QColor("#E2B445"), QColor("#F4F4F4")
         if self._state == AppState.COMPLETED:
-            return QColor("#00D9FF"), QColor("#C4F7FF")
+            return QColor("#F4F4F4"), QColor("#FFA87A")
         if self._state == AppState.ERROR:
-            return QColor("#FF4D6D"), QColor("#FF758F")
-        # IDLE / INITIALIZING: calm electric-blue + cyan
-        return QColor(PALETTE["primary_blue"]), QColor(PALETTE["cyan"])
+            return QColor("#FF5C7A"), QColor("#FF8AA0")
+        # IDLE / INITIALIZING: exact logo pink-violet & white accents
+        return QColor("#A96977"), QColor("#F4F4F4")
 
     def _speed_multiplier(self) -> float:
         if self._state == AppState.THINKING:
@@ -133,7 +133,7 @@ class _OrbitalCanvas(QWidget):
         aura_alpha = 115 if self._state in {AppState.LISTENING, AppState.EXECUTING} else 85
         aura.setColorAt(0.0, QColor(accent.red(), accent.green(), accent.blue(), aura_alpha))
         aura.setColorAt(0.55, QColor(primary.red(), primary.green(), primary.blue(), 42))
-        aura.setColorAt(1.0, QColor(8, 13, 24, 0))
+        aura.setColorAt(1.0, QColor(7, 6, 9, 0))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(aura)
         painter.drawEllipse(center, aura_radius, aura_radius)
@@ -149,7 +149,7 @@ class _OrbitalCanvas(QWidget):
             bloom_r = size * (0.18 + 0.26 * (1.0 - self._completed_flash))
             bloom_alpha = int(210 * self._completed_flash)
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(QColor(220, 252, 255, bloom_alpha), 2.8))
+            painter.setPen(QPen(QColor(245, 224, 165, bloom_alpha), 2.8))
             painter.drawEllipse(center, bloom_r, bloom_r)
 
         # 3. Subtle reference orbit ring
@@ -176,12 +176,14 @@ class _OrbitalCanvas(QWidget):
         painter.drawArc(mid_rect, int(self._angle_mid * 16), 85 * 16)
         painter.drawArc(mid_rect, int((self._angle_mid + 180) * 16), 85 * 16)
 
-        # 6. Inner fast energy ring
+        # 6. Inner fast energy ring (official white & pink-peach shimmer)
         inner_r = size * 0.23
         inner_rect = QRectF(center.x() - inner_r, center.y() - inner_r, inner_r * 2, inner_r * 2)
-        painter.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 190), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.setPen(QPen(QColor(244, 244, 244, 210), 1.9, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         painter.drawArc(inner_rect, int(self._angle_inner * 16), 70 * 16)
+        painter.setPen(QPen(QColor(255, 168, 122, 200), 1.9, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         painter.drawArc(inner_rect, int((self._angle_inner + 120) * 16), 55 * 16)
+        painter.setPen(QPen(QColor(169, 105, 119, 215), 1.9, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         painter.drawArc(inner_rect, int((self._angle_inner + 240) * 16), 55 * 16)
 
         # 7. Subtle orbiting micro-particles
@@ -204,15 +206,19 @@ class _OrbitalCanvas(QWidget):
         painter.setBrush(accent)
         painter.drawEllipse(node_pos, 4.4, 4.4)
 
-        # 9. Glowing central energy sphere
-        core_r = size * (0.145 + 0.014 * pulse)
-        core_grad = QRadialGradient(center, core_r)
-        core_grad.setColorAt(0.0, QColor("#FFFFFF"))
-        core_grad.setColorAt(0.36, accent)
-        core_grad.setColorAt(0.84, primary)
-        core_grad.setColorAt(1.0, QColor(16, 24, 39, 220))
+        # 9. Central sphere matching the exact logo 'O' (purple -> pink-rose -> gold inside a crisp white ring)
+        core_r = size * (0.145 + 0.012 * pulse)
+        core_grad = QLinearGradient(
+            QPointF(center.x(), center.y() - core_r),
+            QPointF(center.x(), center.y() + core_r),
+        )
+        core_grad.setColorAt(0.0, QColor("#81349A"))
+        core_grad.setColorAt(0.32, QColor("#A96977"))
+        core_grad.setColorAt(0.62, QColor("#C18A62"))
+        core_grad.setColorAt(0.84, QColor("#E2B445"))
+        core_grad.setColorAt(1.0, QColor("#EDC33C"))
         painter.setBrush(core_grad)
-        painter.setPen(QPen(accent, 1.6))
+        painter.setPen(QPen(QColor("#F4F4F4"), max(2.6, size * 0.018)))
         painter.drawEllipse(center, core_r, core_r)
 
 
@@ -230,7 +236,7 @@ class AICoreWidget(QWidget):
         self.state_label = QLabel("INITIALIZING")
         self.state_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.state_label.setStyleSheet(
-            f"color: {PALETTE['cyan']}; font-size: 14px; font-weight: 700; letter-spacing: 2px;"
+            "color: #F4F4F4; font-size: 14px; font-weight: 700; letter-spacing: 2px;"
         )
 
         self.subtitle_label = QLabel(STATE_METADATA[AppState.INITIALIZING].default_message)
@@ -251,8 +257,10 @@ class AICoreWidget(QWidget):
             color = PALETTE["error"]
         elif state == AppState.WAITING_FOR_APPROVAL:
             color = PALETTE["warning"]
+        elif state in {AppState.LISTENING, AppState.EXECUTING, AppState.COMPLETED}:
+            color = "#FFA87A"
         else:
-            color = PALETTE["cyan"]
+            color = "#F4F4F4"
         self.state_label.setStyleSheet(
             f"color: {color}; font-size: 14px; font-weight: 700; letter-spacing: 2px;"
         )

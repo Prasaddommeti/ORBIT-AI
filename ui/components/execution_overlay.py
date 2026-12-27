@@ -65,7 +65,7 @@ class FloatingAgentHUD(QFrame):
         self.setFixedWidth(360)
         self.setStyleSheet(
             f"QFrame#FloatingAgentHUD {{"
-            f"  background-color: rgba(16, 24, 39, 238);"
+            f"  background-color: {PALETTE['hud_bg_rgba']};"
             f"  border: 1px solid {PALETTE['cyan']};"
             f"  border-radius: 12px;"
             f"}}"

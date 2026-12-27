@@ -790,7 +790,7 @@ class SettingsPageWidget(QWidget):
         """Update control states from persisted settings without triggering feedback loops."""
         self._loading = True
         try:
-            target_theme = str(public_settings.get("theme", "dark_orbital"))
+            target_theme = str(public_settings.get("theme", "orbit_obsidian"))
             idx = self.theme_combo.findData(target_theme)
             if idx >= 0:
                 self.theme_combo.setCurrentIndex(idx)
