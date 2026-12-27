@@ -16,7 +16,9 @@ _SENSITIVE_KEY_RE = re.compile(
 _SECRET_PATTERNS = [
     re.compile(r"(?i)(api[_-]?key|password|secret|token)\s*[:=]\s*([^\s,;'\"]+)"),
     re.compile(r"(?i)(Bearer)\s+([A-Za-z0-9\-._~+/]+=*)"),
-    re.compile(r"\b(sk-[A-Za-z0-9]{16,})\b"),
+    re.compile(r"\b(sk-[A-Za-z0-9_-]{16,})\b"),
+    re.compile(r"\b(AIza[0-9A-Za-z_-]{20,})\b"),
+    re.compile(r"\b(AQ\.[A-Za-z0-9_-]{20,})\b"),
 ]
 
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -242,3 +244,45 @@ class SingleInstanceGuard:
         if sys.platform == "win32" and self._handle is not None:
             ctypes.windll.kernel32.CloseHandle(self._handle)
             self._handle = None
+
+
+def activate_window_hwnd(hwnd: int) -> bool:
+    """Restore (if minimized/hidden) and raise a Windows HWND to the foreground."""
+    if sys.platform != "win32" or not hwnd:
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        SW_SHOW = 5
+        SW_RESTORE = 9
+        user32.ShowWindowAsync(hwnd, SW_RESTORE if user32.IsIconic(hwnd) else SW_SHOW)
+        user32.BringWindowToTop(hwnd)
+        user32.SetForegroundWindow(hwnd)
+        return True
+    except Exception:
+        return False
+
+
+def find_and_activate_orbit_window(title_fragment: str = "ORBIT AI") -> bool:
+    """Locate a running ORBIT AI top-level window on Windows and bring it to front."""
+    if sys.platform != "win32":
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        found_hwnd = 0
+        EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.wintypes.BOOL, ctypes.wintypes.HWND, ctypes.wintypes.LPARAM)
+
+        def _enum_cb(hwnd: int, _lparam: int) -> bool:
+            nonlocal found_hwnd
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length > 0:
+                buf = ctypes.create_unicode_buffer(length + 1)
+                user32.GetWindowTextW(hwnd, buf, length + 1)
+                if title_fragment in buf.value and user32.GetWindow(hwnd, 4) == 0:  # GW_OWNER == 4
+                    found_hwnd = int(hwnd)
+                    return False
+            return True
+
+        user32.EnumWindows(EnumWindowsProc(_enum_cb), 0)
+        return activate_window_hwnd(found_hwnd) if found_hwnd else False
+    except Exception:
+        return False

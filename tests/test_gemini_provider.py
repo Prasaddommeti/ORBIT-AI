@@ -282,3 +282,40 @@ def test_settings_page_displays_gemini_provider_option(
     finally:
         window.close()
         guard.release()
+
+
+def test_gemini_provider_invalidates_client_cache_on_rotation_and_deletion(monkeypatch) -> None:
+    for env_var in ("ORBIT_AI_GEMINI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        monkeypatch.delenv(env_var, raising=False)
+
+    created: list[str] = []
+
+    def _factory(api_key: str):
+        created.append(api_key)
+        return {"id": len(created)}
+
+    store = _MemoryCredentialStore({"gemini_api_key": "fake-key-alpha"})
+    provider = GeminiProvider(credential_store=store, client_factory=_factory)
+
+    first = provider._build_client()
+    second = provider._build_client()
+    assert first is second
+    assert len(created) == 1
+
+    # Rotating key in credential store builds a new client without waiting
+    store.set_secret("gemini_api_key", "fake-key-beta")
+    rotated = provider._build_client()
+    assert rotated is not first
+    assert len(created) == 2
+
+    # Deleting key clears the cached client and raises AIAuthenticationError
+    store.delete_secret("gemini_api_key")
+    with pytest.raises(AIAuthenticationError):
+        provider._build_client()
+    assert provider._cached_client is None
+
+    # Restoring key builds a fresh client instead of reusing cleared state
+    store.set_secret("gemini_api_key", "fake-key-beta")
+    restored = provider._build_client()
+    assert restored is not rotated
+    assert len(created) == 3

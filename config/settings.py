@@ -13,7 +13,19 @@ APP_IDENTIFIER = "OrbitAI.DesktopAssistant"
 DEFAULT_THEME = "dark_orbital"
 AVAILABLE_THEMES = ("dark_orbital", "midnight_cyan", "deep_cobalt")
 AVAILABLE_STT_PROVIDERS = ("offline_vosk", "online_google")
+AVAILABLE_STT_LANGUAGES = ("en-IN", "en-US", "hi-IN", "te-IN")
 AVAILABLE_AI_PROVIDERS = ("unconfigured", "gemini", "openai", "ollama")
+AVAILABLE_EMAIL_SERVICES = ("gmail", "outlook")
+AVAILABLE_VOICE_ENGINES = ("gemini_live", "classic_pipeline")
+AVAILABLE_GEMINI_LIVE_MODELS = (
+    "gemini-3.8-live",
+    "gemini-4-live",
+    "gemini-3.1-flash-live-preview",
+    "gemini-2.5-flash-native-audio-latest",
+)
+AVAILABLE_GEMINI_LIVE_VOICES = ("Aoede", "Kore", "Puck", "Charon", "Fenrir", "Leda", "Orus", "Zephyr")
+DEFAULT_GEMINI_LIVE_MODEL = "gemini-3.8-live"
+DEFAULT_GEMINI_LIVE_VOICE = "Aoede"
 VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 
 
@@ -61,15 +73,55 @@ class AppSettings:
     app_identifier: str = APP_IDENTIFIER
     theme: str = DEFAULT_THEME
     launch_on_startup: bool = False
+    minimize_to_tray: bool = False
     sound_effects_enabled: bool = True
     animations_enabled: bool = True
     voice_input_enabled: bool = True
     voice_output_enabled: bool = True
+    wake_word_enabled: bool = True
     voice_name: str = ""
-    speech_rate: float = 1.0
+    speech_rate: float = 0.93
     speech_volume: float = 0.85
     microphone_device_id: str = ""
+    audio_output_device_id: str = ""
+    mic_sensitivity: float = 1.0
+    playback_tail_delay_ms: int = 400
+    voice_barge_in_enabled: bool = False
+    stop_speaking_shortcut: str = "Ctrl+Shift+X"
     stt_provider: str = "offline_vosk"
+    stt_language: str = "en-IN"
+    voice_engine_mode: str = "gemini_live"
+    gemini_live_model: str = DEFAULT_GEMINI_LIVE_MODEL
+    gemini_live_voice: str = DEFAULT_GEMINI_LIVE_VOICE
+    preferred_email_service: str = "gmail"
+    trusted_desktop_mode: bool = True
+    remember_approved_permissions: bool = False
+    perm_cat_desktop_observation: str = "ask"
+    perm_cat_app_launch_activation: str = "ask"
+    perm_cat_keyboard_mouse_control: str = "ask"
+    perm_cat_text_typing_editing: str = "ask"
+    perm_cat_clipboard_operations: str = "ask"
+    perm_cat_browser_navigation_tabs: str = "ask"
+    perm_cat_scrolling_ui_inspection: str = "ask"
+    perm_cat_file_reading: str = "ask"
+    tool_policy_open_chrome: str = "ask"
+    tool_policy_open_browser: str = "ask"
+    tool_policy_open_file_explorer: str = "ask"
+    tool_policy_open_vscode: str = "ask"
+    tool_policy_get_system_info: str = "always_allow"
+    tool_policy_take_screenshot: str = "ask"
+    tool_policy_save_memory: str = "ask"
+    tool_policy_desktop_interact: str = "ask"
+    tool_policy_prepare_email_draft: str = "ask"
+    tool_policy_send_email: str = "ask"
+    tool_policy_app_control: str = "ask"
+    tool_policy_clipboard_action: str = "ask"
+    tool_policy_keyboard_action: str = "ask"
+    tool_policy_browser_tabs: str = "ask"
+    tool_policy_web_search: str = "ask"
+    tool_policy_manage_window: str = "ask"
+    tool_policy_launch_app: str = "ask"
+    tool_policy_ui_inspect: str = "always_allow"
     single_instance_enabled: bool = True
     data_dir: Path = field(default_factory=get_default_data_dir)
     db_path: Path = field(init=False)
@@ -88,8 +140,18 @@ class AppSettings:
 
         self.speech_rate = max(0.5, min(2.0, float(self.speech_rate)))
         self.speech_volume = max(0.0, min(1.0, float(self.speech_volume)))
+        self.mic_sensitivity = max(0.5, min(1.5, float(self.mic_sensitivity)))
+        self.playback_tail_delay_ms = max(150, min(1500, int(self.playback_tail_delay_ms)))
+        self.voice_barge_in_enabled = bool(self.voice_barge_in_enabled)
+        self.stop_speaking_shortcut = (self.stop_speaking_shortcut or "Ctrl+Shift+X").strip() or "Ctrl+Shift+X"
         if self.stt_provider not in AVAILABLE_STT_PROVIDERS:
             self.stt_provider = "offline_vosk"
+        if self.voice_engine_mode not in AVAILABLE_VOICE_ENGINES:
+            self.voice_engine_mode = "gemini_live"
+        if not self.gemini_live_model.strip():
+            self.gemini_live_model = DEFAULT_GEMINI_LIVE_MODEL
+        if self.gemini_live_voice not in AVAILABLE_GEMINI_LIVE_VOICES:
+            self.gemini_live_voice = DEFAULT_GEMINI_LIVE_VOICE
 
         normalized_level = self.log_level.upper().strip()
         if normalized_level not in VALID_LOG_LEVELS:
@@ -110,15 +172,55 @@ class AppSettings:
             "version": self.version,
             "theme": self.theme,
             "launch_on_startup": self.launch_on_startup,
+            "minimize_to_tray": self.minimize_to_tray,
             "sound_effects_enabled": self.sound_effects_enabled,
             "animations_enabled": self.animations_enabled,
             "voice_input_enabled": self.voice_input_enabled,
             "voice_output_enabled": self.voice_output_enabled,
+            "wake_word_enabled": self.wake_word_enabled,
             "voice_name": self.voice_name,
             "speech_rate": self.speech_rate,
             "speech_volume": self.speech_volume,
             "microphone_device_id": self.microphone_device_id,
+            "audio_output_device_id": self.audio_output_device_id,
+            "mic_sensitivity": self.mic_sensitivity,
+            "playback_tail_delay_ms": self.playback_tail_delay_ms,
+            "voice_barge_in_enabled": self.voice_barge_in_enabled,
+            "stop_speaking_shortcut": self.stop_speaking_shortcut,
             "stt_provider": self.stt_provider,
+            "stt_language": self.stt_language,
+            "voice_engine_mode": self.voice_engine_mode,
+            "gemini_live_model": self.gemini_live_model,
+            "gemini_live_voice": self.gemini_live_voice,
+            "preferred_email_service": self.preferred_email_service,
+            "trusted_desktop_mode": self.trusted_desktop_mode,
+            "remember_approved_permissions": self.remember_approved_permissions,
+            "perm_cat_desktop_observation": self.perm_cat_desktop_observation,
+            "perm_cat_app_launch_activation": self.perm_cat_app_launch_activation,
+            "perm_cat_keyboard_mouse_control": self.perm_cat_keyboard_mouse_control,
+            "perm_cat_text_typing_editing": self.perm_cat_text_typing_editing,
+            "perm_cat_clipboard_operations": self.perm_cat_clipboard_operations,
+            "perm_cat_browser_navigation_tabs": self.perm_cat_browser_navigation_tabs,
+            "perm_cat_scrolling_ui_inspection": self.perm_cat_scrolling_ui_inspection,
+            "perm_cat_file_reading": self.perm_cat_file_reading,
+            "tool_policy_open_chrome": self.tool_policy_open_chrome,
+            "tool_policy_open_browser": self.tool_policy_open_browser,
+            "tool_policy_open_file_explorer": self.tool_policy_open_file_explorer,
+            "tool_policy_open_vscode": self.tool_policy_open_vscode,
+            "tool_policy_get_system_info": self.tool_policy_get_system_info,
+            "tool_policy_take_screenshot": self.tool_policy_take_screenshot,
+            "tool_policy_save_memory": self.tool_policy_save_memory,
+            "tool_policy_desktop_interact": self.tool_policy_desktop_interact,
+            "tool_policy_prepare_email_draft": self.tool_policy_prepare_email_draft,
+            "tool_policy_send_email": self.tool_policy_send_email,
+            "tool_policy_app_control": self.tool_policy_app_control,
+            "tool_policy_clipboard_action": self.tool_policy_clipboard_action,
+            "tool_policy_keyboard_action": self.tool_policy_keyboard_action,
+            "tool_policy_browser_tabs": self.tool_policy_browser_tabs,
+            "tool_policy_web_search": self.tool_policy_web_search,
+            "tool_policy_manage_window": self.tool_policy_manage_window,
+            "tool_policy_launch_app": self.tool_policy_launch_app,
+            "tool_policy_ui_inspect": self.tool_policy_ui_inspect,
             "single_instance_enabled": self.single_instance_enabled,
             "data_dir": str(self.data_dir),
             "db_path": str(self.db_path),

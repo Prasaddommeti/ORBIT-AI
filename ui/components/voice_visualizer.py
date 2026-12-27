@@ -118,12 +118,12 @@ class VoiceVisualizerWidget(QFrame):
         layout.setContentsMargins(12, 6, 12, 6)
         layout.setSpacing(12)
 
-        self.status_badge = QLabel("VOICE STANDBY")
+        self.status_badge = QLabel("IDLE")
         self.status_badge.setStyleSheet(
             f"color: {PALETTE['text_secondary']}; font-size: 11px; font-weight: 700; letter-spacing: 0.9px; min-width: 120px;"
         )
         self.waveform = _WaveformBars(self)
-        self.detail_label = QLabel("Click Mic to dictate or toggle Voice Mode for continuous conversation.")
+        self.detail_label = QLabel("Say 'Hey ORBIT' or click Start Talking.")
         self.detail_label.setObjectName("SecondaryText")
         self.detail_label.setWordWrap(False)
 
@@ -137,14 +137,18 @@ class VoiceVisualizerWidget(QFrame):
     def set_voice_phase(self, phase: str, detail: str = "") -> None:
         self.waveform.set_phase(phase)
         labels = {
-            "idle": ("VOICE STANDBY", PALETTE["text_secondary"]),
-            "listening": ("LISTENING LIVE", PALETTE["cyan"]),
-            "processing": ("TRANSCRIBING", PALETTE["primary_blue"]),
+            "idle": ("IDLE", PALETTE["text_secondary"]),
+            "wake_standby": ("STANDBY", PALETTE["primary_blue"]),
+            "wake_detected": ("WAKE DETECTED", PALETTE["cyan"]),
+            "listening": ("LISTENING", PALETTE["cyan"]),
+            "processing": ("PROCESSING", PALETTE["primary_blue"]),
             "speaking": ("ORBIT SPEAKING", PALETTE["cyan"]),
-            "completed": ("VOICE COMPLETE", PALETTE["cyan"]),
+            "playback_finishing": ("ORBIT SPEAKING", PALETTE["cyan"]),
+            "completed": ("IDLE", PALETTE["text_secondary"]),
+            "offline": ("OFFLINE", PALETTE["warning"]),
             "error": ("VOICE ERROR", PALETTE["error"]),
         }
-        badge_text, color = labels.get(phase, ("VOICE STANDBY", PALETTE["text_secondary"]))
+        badge_text, color = labels.get(phase, ("IDLE", PALETTE["text_secondary"]))
         self.status_badge.setText(badge_text)
         self.status_badge.setStyleSheet(
             f"color: {color}; font-size: 11px; font-weight: 700; letter-spacing: 0.9px; min-width: 120px;"

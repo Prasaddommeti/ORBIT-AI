@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,6 +30,9 @@ class DatabaseManager:
         self.db_path = Path(db_path).resolve()
         self._initialized = False
         self._logger = get_logger("database")
+        self._cache_lock = threading.Lock()
+        self._history_cache: dict[tuple[str | None, int], list[dict[str, Any]]] = {}
+        self._memories_cache: dict[int, list[dict[str, Any]]] = {}
 
     @property
     def is_initialized(self) -> bool:
@@ -65,6 +69,7 @@ class DatabaseManager:
 
         with self._connection() as conn:
             conn.execute("PRAGMA journal_mode = WAL;")
+            conn.execute("PRAGMA synchronous = NORMAL;")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -240,7 +245,10 @@ class DatabaseManager:
                 """,
                 (session_id, role, content, _utc_now_iso()),
             )
-            return int(cursor.lastrowid or 0)
+            row_id = int(cursor.lastrowid or 0)
+        with self._cache_lock:
+            self._history_cache.clear()
+        return row_id
 
     def get_conversation_history(
         self,
@@ -249,6 +257,11 @@ class DatabaseManager:
     ) -> list[dict[str, Any]]:
         """Retrieve conversation history chronologically."""
         safe_limit = max(1, min(limit, 500))
+        cache_key = (session_id, safe_limit)
+        with self._cache_lock:
+            cached = self._history_cache.get(cache_key)
+            if cached is not None:
+                return [dict(row) for row in cached]
         with self._connection() as conn:
             if session_id is not None:
                 rows = conn.execute(
@@ -271,13 +284,19 @@ class DatabaseManager:
                     """,
                     (safe_limit,),
                 ).fetchall()
-            return [dict(row) for row in rows]
+            result = [dict(row) for row in rows]
+        with self._cache_lock:
+            self._history_cache[cache_key] = [dict(row) for row in result]
+        return result
 
     def clear_conversations(self) -> int:
         """Delete all stored conversation messages and return the removed row count."""
         with self._connection() as conn:
             cursor = conn.execute("DELETE FROM conversations;")
-            return int(cursor.rowcount or 0)
+            removed = int(cursor.rowcount or 0)
+        with self._cache_lock:
+            self._history_cache.clear()
+        return removed
 
     def _apply_migration_v2(self, conn: sqlite3.Connection) -> None:
         """Create long-term user-approved memories table for Part 4."""
@@ -317,11 +336,18 @@ class DatabaseManager:
                 """,
                 (category.strip() or "general", cleaned, source, now, now),
             )
-            return int(cursor.lastrowid or 0)
+            row_id = int(cursor.lastrowid or 0)
+        with self._cache_lock:
+            self._memories_cache.clear()
+        return row_id
 
     def list_memories(self, limit: int = 100) -> list[dict[str, Any]]:
         """Retrieve stored long-term memories ordered newest first."""
         safe_limit = max(1, min(limit, 500))
+        with self._cache_lock:
+            cached = self._memories_cache.get(safe_limit)
+            if cached is not None:
+                return [dict(row) for row in cached]
         with self._connection() as conn:
             rows = conn.execute(
                 """
@@ -332,7 +358,10 @@ class DatabaseManager:
                 """,
                 (safe_limit,),
             ).fetchall()
-            return [dict(row) for row in rows]
+            result = [dict(row) for row in rows]
+        with self._cache_lock:
+            self._memories_cache[safe_limit] = [dict(row) for row in result]
+        return result
 
     def update_memory(self, memory_id: int, content: str, category: str | None = None) -> bool:
         """Update an existing memory entry after validating against sensitive content."""
@@ -361,16 +390,27 @@ class DatabaseManager:
                     """,
                     (cleaned, now, memory_id),
                 )
-            return (cursor.rowcount or 0) > 0
+            changed = (cursor.rowcount or 0) > 0
+        if changed:
+            with self._cache_lock:
+                self._memories_cache.clear()
+        return changed
 
     def delete_memory(self, memory_id: int) -> bool:
         """Delete a single long-term memory by ID."""
         with self._connection() as conn:
             cursor = conn.execute("DELETE FROM memories WHERE id = ?;", (memory_id,))
-            return (cursor.rowcount or 0) > 0
+            changed = (cursor.rowcount or 0) > 0
+        if changed:
+            with self._cache_lock:
+                self._memories_cache.clear()
+        return changed
 
     def clear_memories(self) -> int:
         """Delete all long-term memories."""
         with self._connection() as conn:
             cursor = conn.execute("DELETE FROM memories;")
-            return int(cursor.rowcount or 0)
+            removed = int(cursor.rowcount or 0)
+        with self._cache_lock:
+            self._memories_cache.clear()
+        return removed

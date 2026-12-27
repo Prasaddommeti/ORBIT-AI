@@ -131,9 +131,13 @@ class StatusPanelWidget(QFrame):
         self.ram_label.setText(
             f"{ram_pct}% ({health.get('ram_avail_gb', 0)} GB free)"
         )
-        self.disk_label.setText(
-            f"{disk_pct}% ({health.get('disk_free_gb', 0)} GB free)"
-        )
+        disk_free = health.get("disk_free_gb", 0)
+        if health.get("disk_low"):
+            self.disk_label.setStyleSheet(f"color: {PALETTE['warning']}; font-size: 11px; font-weight: 700;")
+            self.disk_label.setText(f"{disk_pct}% ({disk_free} GB free · LOW)")
+        else:
+            self.disk_label.setStyleSheet(f"color: {PALETTE['text_main']}; font-size: 11px; font-weight: 600;")
+            self.disk_label.setText(f"{disk_pct}% ({disk_free} GB free)")
         self.runtime_label.setText(
             f"{health.get('os', 'Windows')} · {health.get('cpu_cores', '?')} cores"
         )

@@ -37,6 +37,8 @@ def test_logging_writes_and_redacts_secrets(tmp_path: Path) -> None:
     try:
         logger = get_logger("test_security")
         logger.info("Test startup ok; api_key=supersecret123456")
+        logger.info("Synthetic token AIzaSyFakeTokenForTest1234567890 and AQ.FakeTokenForTest1234567890")
+        logger.info("Synthetic openai token sk-proj-FakeProjectToken_1234567890abcdef")
     finally:
         shutdown_logging()
 
@@ -44,6 +46,9 @@ def test_logging_writes_and_redacts_secrets(tmp_path: Path) -> None:
     content = log_file.read_text(encoding="utf-8")
     assert "Test startup ok" in content
     assert "supersecret123456" not in content
+    assert "AIzaSyFakeTokenForTest1234567890" not in content
+    assert "AQ.FakeTokenForTest1234567890" not in content
+    assert "sk-proj-FakeProjectToken_1234567890abcdef" not in content
     assert "[REDACTED]" in content
 
 

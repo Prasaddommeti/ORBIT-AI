@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from typing import Any, Callable, Iterator
 
 from services.ai_provider import (
@@ -19,7 +20,7 @@ from services.ai_provider import (
     AIToolCall,
 )
 from services.logging_service import get_logger
-from services.security_service import CredentialStoreInterface
+from services.security_service import CredentialStoreInterface, sanitize_log_message
 
 try:
     from google import genai
@@ -55,6 +56,9 @@ class GeminiProvider(AIProviderInterface):
         self._credential_store = credential_store
         self._credential_reference = credential_reference
         self._client_factory = client_factory
+        self._client_lock = threading.RLock()
+        self._cached_client: Any = None
+        self._cached_api_key: str = ""
         self._logger = get_logger("gemini_provider")
 
     @property
@@ -90,12 +94,53 @@ class GeminiProvider(AIProviderInterface):
             raise AIProviderError("The 'google-genai' package is not installed.")
         api_key = self.resolve_api_key()
         if not api_key:
+            self.reset_client_cache()
             raise AIAuthenticationError(
                 "No Gemini API key configured. Add your key in Settings -> AI Configuration or set GEMINI_API_KEY."
             )
-        if self._client_factory is not None:
-            return self._client_factory(api_key)
-        return genai.Client(api_key=api_key)
+        with self._client_lock:
+            if self._cached_client is not None and self._cached_api_key == api_key:
+                return self._cached_client
+            if self._client_factory is not None:
+                client = self._client_factory(api_key)
+            else:
+                client = genai.Client(api_key=api_key)
+            self._cached_client = client
+            self._cached_api_key = api_key
+            return client
+
+    def reset_client_cache(self) -> None:
+        """Clear cached Gemini SDK client and key cache (e.g. after API key rotation)."""
+        with self._client_lock:
+            self._cached_client = None
+            self._cached_api_key = ""
+
+    def warmup(self, model: str = DEFAULT_GEMINI_MODEL) -> bool:
+        """Pre-resolve credentials, SDK client, and :generateContent TLS route off the UI thread."""
+        if not self.is_configured():
+            return False
+        t0 = time.perf_counter()
+        target = self._normalize_model_name(model or DEFAULT_GEMINI_MODEL)
+        try:
+            client = self._build_client()
+            if self._client_factory is None:
+                client.models.generate_content(
+                    model=target,
+                    contents=".",
+                    config=self._build_config(
+                        system_instruction=None,
+                        temperature=0.0,
+                        max_tokens=1,
+                        tools=None,
+                        model=target,
+                        fast_mode=True,
+                    ),
+                )
+            self._logger.debug("[TIMING] gemini_warmup_ms=%.1f model=%s", (time.perf_counter() - t0) * 1000.0, target)
+            return True
+        except Exception as exc:
+            self._logger.debug("Gemini warmup skipped/failed cleanly: %s", exc)
+            return False
 
     @staticmethod
     def _normalize_model_name(name: str) -> str:
@@ -109,7 +154,7 @@ class GeminiProvider(AIProviderInterface):
             return exc
         if genai_errors is not None and isinstance(exc, genai_errors.APIError):
             code = getattr(exc, "code", None)
-            msg = str(getattr(exc, "message", "") or exc)
+            msg = sanitize_log_message(str(getattr(exc, "message", "") or exc))
             lowered = msg.lower()
             if code in {401, 403} or "api key not valid" in lowered or "permission" in lowered:
                 return AIAuthenticationError(f"Gemini authentication failed: {msg}")
@@ -119,9 +164,11 @@ class GeminiProvider(AIProviderInterface):
                 return AIModelUnavailableError(f"Gemini model '{model}' unavailable: {msg}")
             if code in {500, 502, 503, 504}:
                 return AINetworkError(f"Gemini service temporarily unavailable ({code}): {msg}")
+            if code == 400:
+                return AIProviderError(f"Gemini invalid request (400): {msg}")
             return AIProviderError(f"Gemini API error ({code}): {msg}")
 
-        msg_str = str(exc)
+        msg_str = sanitize_log_message(str(exc))
         lowered = msg_str.lower()
         if any(tok in lowered for tok in ("connect", "timeout", "dns", "network", "ssl", "eof")):
             return AINetworkError(f"Network error contacting Google Gemini: {msg_str}")
@@ -179,6 +226,8 @@ class GeminiProvider(AIProviderInterface):
         temperature: float,
         max_tokens: int,
         tools: list[dict[str, Any]] | None,
+        model: str = "",
+        fast_mode: bool = False,
     ) -> Any:
         if genai_types is None:
             cfg: dict[str, Any] = {
@@ -205,12 +254,26 @@ class GeminiProvider(AIProviderInterface):
             if declarations:
                 gemini_tools = [genai_types.Tool(function_declarations=declarations)]
 
-        return genai_types.GenerateContentConfig(
-            system_instruction=system_instruction or None,
-            temperature=temperature,
-            max_output_tokens=max_tokens,
-            tools=gemini_tools,
-        )
+        thinking_cfg = None
+        if fast_mode and hasattr(genai_types, "ThinkingConfig"):
+            low_model = (model or "").lower()
+            try:
+                if "gemini-3" in low_model:
+                    thinking_cfg = genai_types.ThinkingConfig(thinking_level="MINIMAL")
+                elif "gemini-2.5" in low_model and "pro" not in low_model:
+                    thinking_cfg = genai_types.ThinkingConfig(thinking_budget=0)
+            except Exception:
+                thinking_cfg = None
+
+        cfg_kwargs: dict[str, Any] = {
+            "system_instruction": system_instruction or None,
+            "temperature": temperature,
+            "max_output_tokens": max_tokens,
+            "tools": gemini_tools,
+        }
+        if thinking_cfg is not None:
+            cfg_kwargs["thinking_config"] = thinking_cfg
+        return genai_types.GenerateContentConfig(**cfg_kwargs)
 
     @staticmethod
     def _convert_messages(messages: list[AIMessage]) -> tuple[str | None, list[Any]]:
@@ -229,13 +292,34 @@ class GeminiProvider(AIProviderInterface):
                 continue
 
             if msg.role == "user":
+                user_parts: list[Any] = [genai_types.Part.from_text(text=msg.content)]
+                for img_bytes, mime_type in msg.images:
+                    if img_bytes:
+                        user_parts.append(
+                            genai_types.Part.from_bytes(
+                                data=img_bytes,
+                                mime_type=mime_type or "image/jpeg",
+                            )
+                        )
                 contents.append(
                     genai_types.Content(
                         role="user",
-                        parts=[genai_types.Part.from_text(text=msg.content)],
+                        parts=user_parts,
                     )
                 )
             elif msg.role == "assistant":
+                if msg.provider_payload is not None:
+                    if isinstance(msg.provider_payload, genai_types.Content):
+                        contents.append(msg.provider_payload)
+                        continue
+                    raw_parts = getattr(msg.provider_payload, "parts", None)
+                    if raw_parts:
+                        contents.append(genai_types.Content(role="model", parts=list(raw_parts)))
+                        continue
+                    if isinstance(msg.provider_payload, (list, tuple)):
+                        contents.append(genai_types.Content(role="model", parts=list(msg.provider_payload)))
+                        continue
+
                 parts: list[Any] = []
                 if msg.content:
                     parts.append(genai_types.Part.from_text(text=msg.content))
@@ -249,15 +333,17 @@ class GeminiProvider(AIProviderInterface):
                 if parts:
                     contents.append(genai_types.Content(role="model", parts=parts))
             elif msg.role == "tool":
+                fr_kwargs: dict[str, Any] = {
+                    "name": msg.name or "tool",
+                    "response": {"result": msg.content},
+                }
+                # Only forward genuine provider-assigned IDs (skip local fallback synthetic IDs)
+                if msg.tool_call_id and not msg.tool_call_id.startswith("gemini_call_"):
+                    fr_kwargs["id"] = msg.tool_call_id
                 contents.append(
                     genai_types.Content(
                         role="user",
-                        parts=[
-                            genai_types.Part.from_function_response(
-                                name=msg.name or "tool",
-                                response={"result": msg.content},
-                            )
-                        ],
+                        parts=[genai_types.Part.from_function_response(**fr_kwargs)],
                     )
                 )
 
@@ -265,8 +351,28 @@ class GeminiProvider(AIProviderInterface):
         return system_instruction, contents
 
     @staticmethod
-    def _extract_response_parts(response: Any) -> tuple[str, tuple[AIToolCall, ...]]:
-        text = str(getattr(response, "text", "") or "")
+    def _extract_response_parts(response: Any) -> tuple[str, tuple[AIToolCall, ...], list[Any]]:
+        raw_parts: list[Any] = []
+        candidates = getattr(response, "candidates", None) or []
+        if candidates:
+            content = getattr(candidates[0], "content", None)
+            cand_parts = getattr(content, "parts", None) or []
+            if cand_parts:
+                raw_parts.extend(cand_parts)
+
+        if raw_parts:
+            text_pieces = [
+                str(getattr(part, "text", ""))
+                for part in raw_parts
+                if getattr(part, "text", None) and not bool(getattr(part, "thought", False))
+            ]
+            text = "".join(text_pieces)
+        else:
+            try:
+                text = str(getattr(response, "text", "") or "")
+            except Exception:
+                text = ""
+
         calls: list[AIToolCall] = []
         raw_calls = getattr(response, "function_calls", None) or []
         for idx, fc in enumerate(raw_calls):
@@ -278,14 +384,50 @@ class GeminiProvider(AIProviderInterface):
                 except Exception:
                     args = {}
             if name:
+                fc_id = getattr(fc, "id", None)
                 calls.append(
                     AIToolCall(
-                        id=str(getattr(fc, "id", "") or f"gemini_call_{idx}"),
+                        id=str(fc_id) if fc_id else f"gemini_call_{idx}",
                         name=name,
                         arguments=args,
                     )
                 )
-        return text, tuple(calls)
+
+        # Fallback: extract function calls directly from preserved candidate parts if response.function_calls omitted
+        if not calls and raw_parts:
+            for idx, part in enumerate(raw_parts):
+                fc = getattr(part, "function_call", None)
+                if fc is None:
+                    continue
+                name = str(getattr(fc, "name", "") or "")
+                args = getattr(fc, "args", None) or {}
+                if not isinstance(args, dict):
+                    try:
+                        args = dict(args)
+                    except Exception:
+                        args = {}
+                if name:
+                    fc_id = getattr(fc, "id", None)
+                    calls.append(
+                        AIToolCall(
+                            id=str(fc_id) if fc_id else f"gemini_call_{idx}",
+                            name=name,
+                            arguments=args,
+                        )
+                    )
+        return text, tuple(calls), raw_parts
+
+    @staticmethod
+    def _build_provider_payload(raw_parts: list[Any]) -> Any:
+        if not raw_parts:
+            return None
+        if genai_types is not None:
+            return genai_types.Content(role="model", parts=list(raw_parts))
+        return tuple(raw_parts)
+
+    @staticmethod
+    def _should_retry(exc: AIProviderError) -> bool:
+        return isinstance(exc, (AINetworkError, AIRateLimitError))
 
     def stream_chat(
         self,
@@ -301,53 +443,126 @@ class GeminiProvider(AIProviderInterface):
             raise AIRequestCancelledError("AI request cancelled.")
 
         target_model = self._normalize_model_name(model or DEFAULT_GEMINI_MODEL)
+        t_req0 = time.perf_counter()
         client = self._build_client()
         system_instruction, contents = self._convert_messages(messages)
-        config = self._build_config(system_instruction, temperature, max_tokens, tools)
+        fast_mode = True
+        config = self._build_config(
+            system_instruction,
+            temperature,
+            max_tokens,
+            tools,
+            model=target_model,
+            fast_mode=fast_mode,
+        )
 
-        try:
-            if not stream:
-                resp = client.models.generate_content(
+        max_retries = 2
+        backoff_delays = (0.6, 1.2)
+
+        for attempt in range(max_retries + 1):
+            emitted_any = False
+            t_first_tok: float | None = None
+            try:
+                if not stream:
+                    resp = client.models.generate_content(
+                        model=target_model,
+                        contents=contents,
+                        config=config,
+                    )
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise AIRequestCancelledError("AI request cancelled.")
+                    text, calls, raw_parts = self._extract_response_parts(resp)
+                    self._logger.info(
+                        "[TIMING] gemini_total_ms=%.1f model=%s stream=False",
+                        (time.perf_counter() - t_req0) * 1000.0,
+                        target_model,
+                    )
+                    yield AIResponseChunk(
+                        delta_text=text,
+                        done=True,
+                        tool_calls=calls,
+                        finish_reason="stop",
+                        provider_payload=self._build_provider_payload(raw_parts),
+                    )
+                    return
+
+                collected_calls: list[AIToolCall] = []
+                collected_raw_parts: list[Any] = []
+                stream_iter = client.models.generate_content_stream(
                     model=target_model,
                     contents=contents,
                     config=config,
                 )
-                if cancel_event is not None and cancel_event.is_set():
-                    raise AIRequestCancelledError("AI request cancelled.")
-                text, calls = self._extract_response_parts(resp)
+                try:
+                    for chunk in stream_iter:
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise AIRequestCancelledError("AI response cancelled by user.")
+                        piece, chunk_calls, chunk_parts = self._extract_response_parts(chunk)
+                        if chunk_parts:
+                            collected_raw_parts.extend(chunk_parts)
+                        if chunk_calls:
+                            collected_calls.extend(chunk_calls)
+                        if piece:
+                            if not emitted_any:
+                                t_first_tok = (time.perf_counter() - t_req0) * 1000.0
+                            emitted_any = True
+                            yield AIResponseChunk(delta_text=piece, done=False)
+                finally:
+                    close_fn = getattr(stream_iter, "close", None)
+                    if callable(close_fn):
+                        close_fn()
+
+                self._logger.info(
+                    "[TIMING] gemini_first_token_ms=%.1f gemini_total_ms=%.1f model=%s tools=%d",
+                    t_first_tok if t_first_tok is not None else -1.0,
+                    (time.perf_counter() - t_req0) * 1000.0,
+                    target_model,
+                    len(tools) if tools else 0,
+                )
                 yield AIResponseChunk(
-                    delta_text=text,
+                    delta_text="",
                     done=True,
-                    tool_calls=calls,
+                    tool_calls=tuple(collected_calls),
                     finish_reason="stop",
+                    provider_payload=self._build_provider_payload(collected_raw_parts),
                 )
                 return
-
-            collected_calls: list[AIToolCall] = []
-            stream_iter = client.models.generate_content_stream(
-                model=target_model,
-                contents=contents,
-                config=config,
-            )
-            try:
-                for chunk in stream_iter:
-                    if cancel_event is not None and cancel_event.is_set():
-                        raise AIRequestCancelledError("AI response cancelled by user.")
-                    piece, chunk_calls = self._extract_response_parts(chunk)
-                    if chunk_calls:
-                        collected_calls.extend(chunk_calls)
-                    if piece:
-                        yield AIResponseChunk(delta_text=piece, done=False)
-            finally:
-                close_fn = getattr(stream_iter, "close", None)
-                if callable(close_fn):
-                    close_fn()
-
-            yield AIResponseChunk(
-                delta_text="",
-                done=True,
-                tool_calls=tuple(collected_calls),
-                finish_reason="stop",
-            )
-        except Exception as exc:
-            raise self._map_exception(exc, target_model) from exc
+            except Exception as exc:
+                mapped = self._map_exception(exc, target_model)
+                if (
+                    fast_mode
+                    and not emitted_any
+                    and "400" in str(mapped)
+                    and "invalid" in str(mapped).lower()
+                ):
+                    fast_mode = False
+                    config = self._build_config(
+                        system_instruction,
+                        temperature,
+                        max_tokens,
+                        tools,
+                        model=target_model,
+                        fast_mode=False,
+                    )
+                    continue
+                if (
+                    not emitted_any
+                    and attempt < max_retries
+                    and self._should_retry(mapped)
+                    and (cancel_event is None or not cancel_event.is_set())
+                ):
+                    delay = backoff_delays[attempt]
+                    self._logger.warning(
+                        "Transient Gemini error on attempt %d/%d (%s); retrying in %.1fs...",
+                        attempt + 1,
+                        max_retries + 1,
+                        mapped,
+                        delay,
+                    )
+                    if cancel_event is not None:
+                        if cancel_event.wait(delay):
+                            raise AIRequestCancelledError("AI request cancelled during retry.")
+                    else:
+                        time.sleep(delay)
+                    continue
+                raise mapped from exc

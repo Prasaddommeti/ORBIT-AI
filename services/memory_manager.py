@@ -33,11 +33,21 @@ class MemoryManager:
 
     def save_memory(self, content: str, category: str = "general", source: str = "user_approved") -> MemoryRecord:
         """Validate and persist a user-approved memory in SQLite."""
-        cleaned = content.strip()
+        cleaned = " ".join(content.split()).strip()
         if not cleaned:
             raise ValueError("Memory content cannot be empty.")
+        if len(cleaned) < 2:
+            raise ValueError("Memory content is too short to save reliably.")
         if contains_sensitive_content(cleaned):
             raise ValueError("Cannot store passwords, tokens, or API keys in long-term memory.")
+
+        # Deduplicate existing equivalent memories so repeat confirmations stay clean
+        normalized_new = cleaned.lower().rstrip(".")
+        existing_records = self.list_memories(limit=200)
+        for existing in existing_records:
+            if existing.content.strip().lower().rstrip(".") == normalized_new:
+                self._logger.info("Memory #%d already matches '%s'; skipping duplicate insert.", existing.id, cleaned)
+                return existing
 
         row_id = self._db.add_memory(category=category, content=cleaned, source=source)
         if row_id <= 0:

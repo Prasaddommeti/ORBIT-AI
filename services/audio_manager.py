@@ -6,6 +6,7 @@ import math
 import threading
 import time
 from array import array
+from collections import deque
 from dataclasses import dataclass
 from typing import Callable
 
@@ -74,6 +75,76 @@ def compute_pcm16_rms_level(pcm_bytes: bytes) -> float:
     return min(1.0, rms * 3.2)
 
 
+def suppress_noise_pcm16(
+    pcm_bytes: bytes,
+    prev_in: int = 0,
+    prev_out: float = 0.0,
+    alpha: float = 0.96,
+) -> tuple[bytes, int, float]:
+    """Apply a stateful 1st-order high-pass filter (~105 Hz @ 16 kHz) to attenuate DC/hum/fan rumble."""
+    usable_len = len(pcm_bytes) - (len(pcm_bytes) % 2)
+    if usable_len <= 0:
+        return b"", prev_in, prev_out
+    samples = array("h")
+    samples.frombytes(pcm_bytes[:usable_len])
+    out = array("h", [0] * len(samples))
+    x_prev = prev_in
+    y_prev = prev_out
+    for idx, x in enumerate(samples):
+        y = alpha * (y_prev + x - x_prev)
+        x_prev = x
+        y_prev = y
+        if y > 32767.0:
+            out[idx] = 32767
+        elif y < -32768.0:
+            out[idx] = -32768
+        else:
+            out[idx] = int(y)
+    return out.tobytes(), x_prev, y_prev
+
+
+def normalize_speech_pcm16(
+    pcm_bytes: bytes,
+    gain_state: float = 1.0,
+    target_rms: float = 4200.0,
+    max_gain: float = 3.2,
+) -> tuple[bytes, float]:
+    """Smoothly normalize quiet speech PCM16 blocks toward target_rms for clearer Vosk decoding."""
+    usable_len = len(pcm_bytes) - (len(pcm_bytes) % 2)
+    if usable_len <= 0:
+        return b"", gain_state
+    samples = array("h")
+    samples.frombytes(pcm_bytes[:usable_len])
+    if not samples:
+        return pcm_bytes, gain_state
+
+    mean_sq = sum(s * s for s in samples) / len(samples)
+    rms = math.sqrt(mean_sq)
+    peak = max(abs(s) for s in samples)
+    if rms < 180.0:
+        next_gain = gain_state * 0.85 + 1.0 * 0.15
+    else:
+        desired = min(max_gain, target_rms / max(rms, 1.0))
+        if peak > 0 and desired * peak > 30000.0:
+            desired = max(1.0, 30000.0 / peak)
+        desired = max(1.0, desired)
+        next_gain = gain_state * 0.6 + desired * 0.4
+
+    if abs(next_gain - 1.0) <= 0.08:
+        return pcm_bytes[:usable_len], next_gain
+
+    out = array("h", [0] * len(samples))
+    for idx, x in enumerate(samples):
+        scaled = int(x * next_gain)
+        if scaled > 32767:
+            out[idx] = 32767
+        elif scaled < -32768:
+            out[idx] = -32768
+        else:
+            out[idx] = scaled
+    return out.tobytes(), next_gain
+
+
 class AudioManager:
     """Manages microphone discovery, single-stream capture, and clean cancellation."""
 
@@ -83,6 +154,8 @@ class AudioManager:
         self._stop_event = threading.Event()
         self._cancel_event = threading.Event()
         self._is_recording = False
+        self._devices_cache: list[AudioDeviceInfo] | None = None
+        self._devices_cache_mono = 0.0
 
     @property
     def is_available(self) -> bool:
@@ -94,10 +167,22 @@ class AudioManager:
         """Return True while a microphone capture stream is active."""
         return self._is_recording
 
-    def list_input_devices(self) -> list[AudioDeviceInfo]:
+    def invalidate_device_cache(self) -> None:
+        """Clear cached audio input device enumeration (e.g., on disconnect)."""
+        self._devices_cache = None
+        self._devices_cache_mono = 0.0
+
+    def list_input_devices(self, refresh: bool = False) -> list[AudioDeviceInfo]:
         """Return available Windows microphone input devices deduplicated by name."""
         if sd is None:
             return []
+        now = time.monotonic()
+        if (
+            not refresh
+            and self._devices_cache is not None
+            and (now - self._devices_cache_mono) < 5.0
+        ):
+            return list(self._devices_cache)
         try:
             devices = sd.query_devices()
             default_in = sd.default.device[0] if sd.default.device else -1
@@ -140,6 +225,8 @@ class AudioManager:
             if name not in virtual_aliases or len(by_name) <= 2
         ]
         result.sort(key=lambda d: (not d.is_default, d.name.lower()))
+        self._devices_cache = list(result)
+        self._devices_cache_mono = time.monotonic()
         return result
 
     def resolve_device(self, device_id: str = "") -> tuple[int | None, str]:
@@ -155,6 +242,10 @@ class AudioManager:
             for dev in devices:
                 if dev.name == target or str(dev.index) == target:
                     return dev.index, dev.name
+            self._logger.warning(
+                "Configured microphone '%s' was not found; falling back to default device.",
+                target,
+            )
 
         for dev in devices:
             if dev.is_default:
@@ -174,13 +265,16 @@ class AudioManager:
         self,
         device_id: str = "",
         max_duration_sec: float = 15.0,
-        silence_timeout_sec: float = 2.0,
-        initial_silence_timeout_sec: float = 6.0,
+        silence_timeout_sec: float = 0.50,
+        initial_silence_timeout_sec: float = 7.0,
         auto_stop_on_silence: bool = True,
-        speech_threshold: float = 0.035,
+        speech_threshold: float = 0.032,
         level_callback: Callable[[float], None] | None = None,
+        chunk_callback: Callable[[bytes], None] | None = None,
+        sensitivity: float = 1.0,
+        enable_noise_filter: bool = True,
     ) -> RecordingOutcome:
-        """Record mono 16kHz PCM16 audio synchronously (intended to run on a worker QThread)."""
+        """Record mono 16kHz PCM16 audio synchronously with pre-roll, noise suppression, and adaptive VAD."""
         if sd is None:
             raise AudioDeviceError("Audio capture requires the 'sounddevice' package.")
 
@@ -189,12 +283,21 @@ class AudioManager:
             self._cancel_event.clear()
             self._is_recording = True
 
-        device_index, device_name = self.resolve_device(device_id)
-        self._logger.info("Opening microphone '%s' (index=%s)", device_name, device_index)
+        clamped_sens = max(0.5, min(1.5, float(sensitivity)))
+        threshold_scale = 1.0 / clamped_sens
 
+        t_resolve0 = time.perf_counter()
+        device_index, device_name = self.resolve_device(device_id)
+        pre_roll: deque[bytes] = deque(maxlen=8)  # 400 ms pre-speech buffer so initial syllables are preserved
         chunks: list[bytes] = []
+        calibration_levels: list[float] = []
+        noise_floor = 0.015
+        consecutive_speech = 0
         peak_level = 0.0
         heard_speech = False
+        hp_prev_in = 0
+        hp_prev_out = 0.0
+        speech_gain = 1.0
         start_time = time.monotonic()
         last_speech_time = start_time
         reason = "completed"
@@ -207,6 +310,13 @@ class AudioManager:
                 channels=CHANNELS,
                 dtype="int16",
             ) as stream:
+                mic_open_ms = (time.perf_counter() - t_resolve0) * 1000.0
+                self._logger.info(
+                    "[TIMING] mic_opened='%s' (index=%s) in %.1f ms",
+                    device_name,
+                    device_index,
+                    mic_open_ms,
+                )
                 while not self._stop_event.is_set():
                     raw_data, overflowed = stream.read(BLOCK_FRAMES)
                     if overflowed:
@@ -216,7 +326,12 @@ class AudioManager:
                         break
 
                     chunk = bytes(raw_data)
-                    chunks.append(chunk)
+                    if enable_noise_filter:
+                        chunk, hp_prev_in, hp_prev_out = suppress_noise_pcm16(
+                            chunk,
+                            prev_in=hp_prev_in,
+                            prev_out=hp_prev_out,
+                        )
                     level = compute_pcm16_rms_level(chunk)
                     peak_level = max(peak_level, level)
 
@@ -226,12 +341,56 @@ class AudioManager:
                     now = time.monotonic()
                     elapsed = now - start_time
 
-                    if level >= speech_threshold:
-                        heard_speech = True
-                        last_speech_time = now
+                    # Fast 150 ms ambient noise floor calibration (unclamped up to 0.42 for loud virtual mics)
+                    if len(calibration_levels) < 3:
+                        calibration_levels.append(level)
+                        noise_floor = min(0.42, sum(calibration_levels) / len(calibration_levels))
+
+                    onset_threshold = max(
+                        speech_threshold * threshold_scale,
+                        min(0.68, (noise_floor * 2.1 + 0.025) * threshold_scale),
+                    )
+                    sustain_threshold = max(
+                        0.028 * threshold_scale,
+                        onset_threshold * 0.78,
+                        noise_floor * 1.45,
+                    )
+
+                    if not heard_speech:
+                        pre_roll.append(chunk)
+                        if level < onset_threshold * 0.9:
+                            noise_floor = noise_floor * 0.90 + min(0.42, level) * 0.10
+                        if level >= onset_threshold:
+                            consecutive_speech += 1
+                            if consecutive_speech >= 2 or level >= onset_threshold * 1.5:
+                                heard_speech = True
+                                for pr_chunk in pre_roll:
+                                    if enable_noise_filter:
+                                        pr_chunk, speech_gain = normalize_speech_pcm16(pr_chunk, gain_state=speech_gain)
+                                    chunks.append(pr_chunk)
+                                    if chunk_callback is not None:
+                                        chunk_callback(pr_chunk)
+                                pre_roll.clear()
+                                last_speech_time = now
+                        else:
+                            consecutive_speech = 0
+                    else:
+                        if enable_noise_filter:
+                            chunk, speech_gain = normalize_speech_pcm16(chunk, gain_state=speech_gain)
+                        chunks.append(chunk)
+                        if chunk_callback is not None:
+                            chunk_callback(chunk)
+                        if level >= sustain_threshold:
+                            last_speech_time = now
 
                     if elapsed >= max_duration_sec:
                         reason = "max_duration"
+                        if not heard_speech and pre_roll:
+                            for pr_chunk in pre_roll:
+                                chunks.append(pr_chunk)
+                                if chunk_callback is not None:
+                                    chunk_callback(pr_chunk)
+                            pre_roll.clear()
                         break
 
                     if auto_stop_on_silence:
@@ -243,6 +402,7 @@ class AudioManager:
                             break
 
         except Exception as exc:
+            self.invalidate_device_cache()
             self._logger.error("Microphone capture failed on '%s': %s", device_name, exc)
             raise AudioDeviceError(
                 f"Microphone '{device_name}' error or disconnected: {exc}"
@@ -253,6 +413,13 @@ class AudioManager:
                 level_callback(0.0)
 
         elapsed_total = round(time.monotonic() - start_time, 2)
+        self._logger.info(
+            "[TIMING] mic_capture_done reason=%s duration=%.2fs bytes=%d peak=%.3f",
+            reason,
+            elapsed_total,
+            sum(len(c) for c in chunks),
+            peak_level,
+        )
         if self._cancel_event.is_set():
             return RecordingOutcome(
                 audio_bytes=b"",

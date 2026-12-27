@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 import uuid
 from typing import Any
@@ -27,6 +28,15 @@ from services.ollama_provider import OllamaProvider
 from services.openai_provider import OpenAIProvider
 from services.security_service import CredentialStoreInterface, WindowsCredentialStore
 from services.tool_registry import ToolExecutionResult, ToolRegistry
+
+
+_ACTION_TOOL_HINT_RE = re.compile(
+    r"\b(chrome|youtube|gmail|email|mail|whatsapp|chatgpt|github|terminal|powershell|project|"
+    r"quickfixe|antigravity|screenshot|clipboard|browser|tab|window|folder|directory|volume|"
+    r"cpu|ram|disk|remember\s+(?:that|my)|save\s+memory|search\s+(?:for|youtube|google|web|files?)|"
+    r"(?:open|launch|close|focus|switch\s+to|activate|minimize|maximize|restore|click|type\s+into|paste|copy|scroll|drag)\s+\w+)\b",
+    re.I,
+)
 
 
 class _AIWorker(QObject):
@@ -109,11 +119,12 @@ class _AIWorker(QObject):
         provider: AIProviderInterface,
         model: str,
         messages: list[AIMessage],
-    ) -> tuple[str, tuple[AIToolCall, ...], bool]:
+    ) -> tuple[str, tuple[AIToolCall, ...], bool, Any]:
         cfg = self._settings.ai_provider
         started_stream = False
         chunks: list[str] = []
         final_calls: tuple[AIToolCall, ...] = ()
+        final_payload: Any = None
 
         for chunk in provider.stream_chat(
             messages=messages,
@@ -134,8 +145,10 @@ class _AIWorker(QObject):
                 self.stream_chunk.emit(self._message_id, chunk.delta_text)
             if chunk.tool_calls:
                 final_calls = chunk.tool_calls
+            if chunk.provider_payload is not None:
+                final_payload = chunk.provider_payload
 
-        return "".join(chunks), final_calls, started_stream
+        return "".join(chunks), final_calls, started_stream, final_payload
 
     def run(self) -> None:
         partial_text = ""
@@ -156,13 +169,13 @@ class _AIWorker(QObject):
                     raise AIRequestCancelledError("AI request cancelled.")
 
                 try:
-                    round_text, tool_calls, did_open = self._run_provider_round(
+                    round_text, tool_calls, did_open, round_payload = self._run_provider_round(
                         active_provider, active_model, self._messages
                     )
                 except (AINetworkError, AIAuthenticationError) as primary_exc:
                     if (
                         not stream_opened
-                        and active_provider is self._primary
+                        and active_provider is not self._fallback
                         and self._fallback is not None
                         and cfg.ollama_fallback_enabled
                         and self._fallback.is_configured()
@@ -179,7 +192,7 @@ class _AIWorker(QObject):
                         )
                         active_provider = self._fallback
                         active_model = fallback_model
-                        round_text, tool_calls, did_open = self._run_provider_round(
+                        round_text, tool_calls, did_open, round_payload = self._run_provider_round(
                             active_provider, active_model, self._messages
                         )
                     else:
@@ -200,17 +213,22 @@ class _AIWorker(QObject):
                     self.stream_finished.emit(self._message_id, final_text, active_provider.provider_id)
                     return
 
-                # Record assistant tool-call turn and execute each validated tool safely on UI thread
+                # Record original assistant model turn (including opaque thought_signature payload)
                 self._messages.append(
-                    AIMessage(role="assistant", content=round_text, tool_calls=tool_calls)
+                    AIMessage(
+                        role="assistant",
+                        content=round_text,
+                        tool_calls=tool_calls,
+                        provider_payload=round_payload,
+                    )
                 )
                 for tc in tool_calls:
                     valid, err = self._tool_registry.validate_call(tc.name, tc.arguments)
                     if not valid:
                         tool_res = ToolExecutionResult(False, tc.name, "", err)
                     else:
-                        tool_def = self._tool_registry.get(tc.name)
-                        needs_confirm = tool_def.requires_confirmation if tool_def else True
+                        decision = self._tool_registry.evaluate_permission(tc.name, arguments=tc.arguments)
+                        needs_confirm = decision.needs_confirmation
                         req_id = f"tool-{uuid.uuid4().hex[:8]}"
                         self._pending_request_id = req_id
                         self._pending_tool_result = None
@@ -223,7 +241,13 @@ class _AIWorker(QObject):
                             False, tc.name, "", "Tool execution did not return a result."
                         )
 
-                    result_text = tool_res.output if tool_res.success else f"Error: {tool_res.error}"
+                    action_status = str((tool_res.details or {}).get("action_status") or "").strip()
+                    status_suffix = f" [action_status={action_status}]" if action_status else ""
+                    result_text = (
+                        f"{tool_res.output}{status_suffix}"
+                        if tool_res.success
+                        else f"Error: {tool_res.error}{status_suffix}"
+                    )
                     self._messages.append(
                         AIMessage(
                             role="tool",
@@ -311,9 +335,15 @@ class AIEngine(QObject):
 
         self._thread: QThread | None = None
         self._worker: _AIWorker | None = None
+        self._retired_threads: list[QThread] = []
         self._conn_thread: QThread | None = None
         self._conn_worker: _ConnectionTestWorker | None = None
         self._shutting_down = False
+
+    @property
+    def fallback_provider(self) -> OllamaProvider:
+        """Expose the initialized local Ollama fallback provider safely."""
+        return self.ollama_provider
 
     @property
     def is_busy(self) -> bool:
@@ -339,17 +369,21 @@ class AIEngine(QObject):
         """Store API key securely in Windows Credential Manager (never SQLite or logs)."""
         if provider == "gemini":
             ref = self.settings.ai_provider.gemini_credential_reference or "gemini_api_key"
+            self.credential_store.set_secret(ref, raw_key)
+            self.gemini_provider.reset_client_cache()
         else:
             ref = self.settings.ai_provider.credential_reference or "openai_api_key"
-        self.credential_store.set_secret(ref, raw_key)
+            self.credential_store.set_secret(ref, raw_key)
 
     def clear_api_key(self, provider: str = "openai") -> None:
         """Remove stored API key from Windows Credential Manager."""
         if provider == "gemini":
             ref = self.settings.ai_provider.gemini_credential_reference or "gemini_api_key"
+            self.credential_store.delete_secret(ref)
+            self.gemini_provider.reset_client_cache()
         else:
             ref = self.settings.ai_provider.credential_reference or "openai_api_key"
-        self.credential_store.delete_secret(ref)
+            self.credential_store.delete_secret(ref)
 
     def test_provider_connection(self) -> tuple[bool, str, list[str]]:
         """Test connectivity for the active AI provider without blocking on model downloads."""
@@ -420,6 +454,21 @@ class AIEngine(QObject):
         """Classify a user request using IntentDetector."""
         return self.intent_detector.analyze(text)
 
+    def _select_tools_for_request(
+        self,
+        intent: IntentAnalysis,
+        user_text: str,
+        messages: list[AIMessage],
+    ) -> list[dict[str, Any]]:
+        """Send full tool schemas only when desktop/action/search/memory cues exist (~3x faster chat TTFT)."""
+        prior_tool_used = any(
+            getattr(m, "tool_calls", None) or getattr(m, "role", "") == "tool"
+            for m in messages[-4:]
+        )
+        if intent.requires_tool or prior_tool_used or _ACTION_TOOL_HINT_RE.search(user_text):
+            return self.tool_registry.to_openai_tools()
+        return []
+
     def start_request(
         self,
         session_id: str,
@@ -432,7 +481,11 @@ class AIEngine(QObject):
         if self.is_busy and self._thread is not None:
             self.cancel_active_request()
             self._thread.quit()
-            self._thread.wait(1000)
+            if self._thread.isRunning():
+                self._retired_threads.append(self._thread)
+            self._retired_threads = [t for t in self._retired_threads if t.isRunning()]
+            self._thread = None
+            self._worker = None
 
         intent = self.intent_detector.analyze(user_text)
         messages = self.context_manager.build_messages(
@@ -459,7 +512,7 @@ class AIEngine(QObject):
             primary=primary,
             fallback=fallback,
             messages=messages,
-            tools_schema=self.tool_registry.to_openai_tools(),
+            tools_schema=self._select_tools_for_request(intent, user_text, messages),
             tool_registry=self.tool_registry,
             message_id=message_id,
             gemini_provider=self.gemini_provider,
@@ -528,6 +581,8 @@ class AIEngine(QObject):
         return "".join(chunks).strip()
 
     def _clear_worker_refs(self, finished_thread: QThread | None = None) -> None:
+        if finished_thread is not None and finished_thread in self._retired_threads:
+            self._retired_threads.remove(finished_thread)
         if finished_thread is None or self._thread is finished_thread:
             self._thread = None
             self._worker = None
@@ -536,7 +591,8 @@ class AIEngine(QObject):
         """Cancel active AI requests and wait cleanly for worker thread exit."""
         self._shutting_down = True
         self.cancel_active_request()
-        for thread in (self._thread, self._conn_thread):
+        for thread in [self._thread, self._conn_thread, *list(self._retired_threads)]:
             if thread is not None and thread.isRunning():
                 thread.quit()
                 thread.wait(2500)
+        self._retired_threads.clear()

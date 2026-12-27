@@ -3,6 +3,7 @@
 from ui.components.ai_core import AICoreWidget
 from ui.components.command_input import CommandInputWidget
 from ui.components.conversation_panel import ConversationPanelWidget
+from ui.components.execution_overlay import ExecutionOverlayBar, FloatingAgentHUD
 from ui.components.memory_dialog import MemoryManagerDialog
 from ui.components.quick_actions import QuickActionsWidget
 from ui.components.settings_page import SettingsPageWidget
@@ -14,6 +15,8 @@ __all__ = [
     "AICoreWidget",
     "CommandInputWidget",
     "ConversationPanelWidget",
+    "ExecutionOverlayBar",
+    "FloatingAgentHUD",
     "MemoryManagerDialog",
     "QuickActionsWidget",
     "SettingsPageWidget",

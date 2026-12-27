@@ -50,6 +50,8 @@ class AIMessage:
     tool_calls: tuple[AIToolCall, ...] = ()
     tool_call_id: str = ""
     name: str = ""
+    provider_payload: Any = None
+    images: tuple[tuple[bytes, str], ...] = ()  # optional (raw_bytes, mime_type) attachments
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +62,7 @@ class AIResponseChunk:
     done: bool = False
     tool_calls: tuple[AIToolCall, ...] = ()
     finish_reason: str = ""
+    provider_payload: Any = None
 
 
 class AIProviderInterface(ABC):

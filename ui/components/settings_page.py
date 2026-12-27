@@ -22,9 +22,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from config.settings import (
+    APP_VERSION,
+    AVAILABLE_GEMINI_LIVE_MODELS,
+    AVAILABLE_GEMINI_LIVE_VOICES,
+)
 from services.audio_manager import AudioDeviceInfo, MicrophoneTestResult
 from services.gemini_provider import RECOMMENDED_GEMINI_MODELS
-from services.text_to_speech import VoiceInfo
+from services.text_to_speech import AudioOutputDeviceInfo, VoiceInfo
 from ui.theme import PALETTE, THEMES
 
 
@@ -35,6 +40,7 @@ class SettingsPageWidget(QWidget):
     clear_history_requested = Signal()
     open_data_folder_requested = Signal()
     test_voice_requested = Signal()
+    preview_voice_requested = Signal(str)
     test_microphone_requested = Signal()
     refresh_devices_requested = Signal()
     download_model_requested = Signal()
@@ -42,6 +48,7 @@ class SettingsPageWidget(QWidget):
     clear_api_key_requested = Signal(str)  # (provider)
     test_ai_connection_requested = Signal()
     manage_memories_requested = Signal()
+    revoke_permissions_requested = Signal()
 
     def __init__(self, public_settings: dict[str, Any], parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -94,6 +101,12 @@ class SettingsPageWidget(QWidget):
         )
         pref_layout.addWidget(self.startup_checkbox)
 
+        self.tray_checkbox = QCheckBox("Minimize to System Tray on close (keeps Wake Word listening)")
+        self.tray_checkbox.toggled.connect(
+            lambda checked: self._emit_update({"minimize_to_tray": checked})
+        )
+        pref_layout.addWidget(self.tray_checkbox)
+
         self.sound_checkbox = QCheckBox("Enable subtle UI sound effects")
         self.sound_checkbox.toggled.connect(
             lambda checked: self._emit_update({"sound_effects_enabled": checked})
@@ -130,6 +143,51 @@ class SettingsPageWidget(QWidget):
             lambda checked: self._emit_update({"voice_output_enabled": checked})
         )
         voice_layout.addWidget(self.voice_output_checkbox)
+
+        self.wake_word_checkbox = QCheckBox('Enable Offline "Hey ORBIT" Wake Word Standby')
+        self.wake_word_checkbox.toggled.connect(
+            lambda checked: self._emit_update({"wake_word_enabled": checked})
+        )
+        voice_layout.addWidget(self.wake_word_checkbox)
+
+        # Real-Time Voice Conversation Engine (Phase 5) + Classic Fallback Switch
+        ve_row = QHBoxLayout()
+        ve_label = QLabel("Voice Conversation Engine")
+        ve_label.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600;")
+        self.voice_engine_combo = QComboBox()
+        self.voice_engine_combo.addItem("Gemini Live (Real-Time Native Audio)", userData="gemini_live")
+        self.voice_engine_combo.addItem("Classic Pipeline (Offline Vosk + TTS)", userData="classic_pipeline")
+        self.voice_engine_combo.currentIndexChanged.connect(self._on_voice_engine_changed)
+        ve_row.addWidget(ve_label)
+        ve_row.addStretch(1)
+        ve_row.addWidget(self.voice_engine_combo)
+        voice_layout.addLayout(ve_row)
+
+        live_row = QHBoxLayout()
+        live_mod_lbl = QLabel("Gemini Live Model / Voice")
+        live_mod_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600;")
+        self.live_model_combo = QComboBox()
+        for mod in AVAILABLE_GEMINI_LIVE_MODELS:
+            self.live_model_combo.addItem(mod, userData=mod)
+        self.live_model_combo.currentIndexChanged.connect(self._on_live_model_changed)
+        self.live_voice_combo = QComboBox()
+        for lv in AVAILABLE_GEMINI_LIVE_VOICES:
+            self.live_voice_combo.addItem(lv, userData=lv)
+        self.live_voice_combo.currentIndexChanged.connect(self._on_live_voice_changed)
+        live_row.addWidget(live_mod_lbl)
+        live_row.addStretch(1)
+        live_row.addWidget(self.live_model_combo)
+        live_row.addWidget(self.live_voice_combo)
+        voice_layout.addLayout(live_row)
+
+        live_cost_note = QLabel(
+            "Gemini Live API streams 16 kHz mic input and 24 kHz native speech directly via WebSocket. "
+            "Free tier has strict rate/session limits; paid tier bills audio tokens (~$0.005/min input, ~$0.018/min output). "
+            "Switch to Classic Pipeline anytime for offline speech."
+        )
+        live_cost_note.setObjectName("SecondaryText")
+        live_cost_note.setWordWrap(True)
+        voice_layout.addWidget(live_cost_note)
 
         # STT Provider & Offline Model Status
         stt_row = QHBoxLayout()
@@ -169,16 +227,92 @@ class SettingsPageWidget(QWidget):
         mic_row.addWidget(self.refresh_devices_btn)
         voice_layout.addLayout(mic_row)
 
-        # TTS Voice selection
+        # Speaker / Audio Output selection
+        out_row = QHBoxLayout()
+        out_label = QLabel("Speaker / Output Device")
+        out_label.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600;")
+        self.audio_output_combo = QComboBox()
+        self.audio_output_combo.currentIndexChanged.connect(self._on_audio_output_changed)
+        out_row.addWidget(out_label)
+        out_row.addStretch(1)
+        out_row.addWidget(self.audio_output_combo)
+        voice_layout.addLayout(out_row)
+
+        # Microphone Sensitivity slider (0.5x to 1.5x -> 50..150)
+        sens_row = QHBoxLayout()
+        sens_lbl = QLabel("Mic Sensitivity")
+        sens_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600; min-width: 140px;")
+        self.mic_sensitivity_slider = QSlider(Qt.Orientation.Horizontal)
+        self.mic_sensitivity_slider.setRange(50, 150)
+        self.mic_sensitivity_slider.setSingleStep(5)
+        self.mic_sens_value_label = QLabel("1.00x")
+        self.mic_sens_value_label.setStyleSheet(f"color: {PALETTE['cyan']}; font-weight: 600; min-width: 48px;")
+        self.mic_sensitivity_slider.valueChanged.connect(self._on_mic_sens_preview)
+        self.mic_sensitivity_slider.sliderReleased.connect(self._commit_mic_sens)
+        sens_row.addWidget(sens_lbl)
+        sens_row.addWidget(self.mic_sensitivity_slider, stretch=1)
+        sens_row.addWidget(self.mic_sens_value_label)
+        voice_layout.addLayout(sens_row)
+
+        # Playback Tail Delay slider (150-1500 ms -> default 400 ms echo guard)
+        tail_row = QHBoxLayout()
+        tail_lbl = QLabel("Playback Tail Delay")
+        tail_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600; min-width: 140px;")
+        self.tail_delay_slider = QSlider(Qt.Orientation.Horizontal)
+        self.tail_delay_slider.setRange(150, 1500)
+        self.tail_delay_slider.setSingleStep(50)
+        self.tail_delay_value_label = QLabel("400 ms")
+        self.tail_delay_value_label.setStyleSheet(f"color: {PALETTE['cyan']}; font-weight: 600; min-width: 56px;")
+        self.tail_delay_slider.valueChanged.connect(self._on_tail_delay_preview)
+        self.tail_delay_slider.sliderReleased.connect(self._commit_tail_delay)
+        tail_row.addWidget(tail_lbl)
+        tail_row.addWidget(self.tail_delay_slider, stretch=1)
+        tail_row.addWidget(self.tail_delay_value_label)
+        voice_layout.addLayout(tail_row)
+
+        # Optional headphone-only voice interruption toggle + configurable Stop Speaking shortcut
+        barge_row = QHBoxLayout()
+        self.voice_barge_in_check = QCheckBox("Allow Voice Interruption (Headphones Only)")
+        self.voice_barge_in_check.setToolTip(
+            "Off by default to prevent laptop/desktop speakers from self-interrupting ORBIT."
+        )
+        self.voice_barge_in_check.toggled.connect(
+            lambda checked: self._emit_if_ready("voice_barge_in_enabled", bool(checked))
+        )
+        shortcut_lbl = QLabel("Interrupt Shortcut")
+        shortcut_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600;")
+        self.stop_shortcut_combo = QComboBox()
+        for seq in ("Ctrl+Shift+X", "Ctrl+Shift+S", "F9", "Alt+S"):
+            self.stop_shortcut_combo.addItem(seq, userData=seq)
+        self.stop_shortcut_combo.currentIndexChanged.connect(self._on_stop_shortcut_changed)
+        barge_row.addWidget(self.voice_barge_in_check)
+        barge_row.addStretch(1)
+        barge_row.addWidget(shortcut_lbl)
+        barge_row.addWidget(self.stop_shortcut_combo)
+        voice_layout.addLayout(barge_row)
+
+        # TTS Voice selection + instant Preview for every voice
         tts_row = QHBoxLayout()
         tts_label = QLabel("ORBIT Voice")
         tts_label.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600;")
         self.voice_combo = QComboBox()
         self.voice_combo.currentIndexChanged.connect(self._on_voice_changed)
+        self.preview_voice_btn = QPushButton("Preview Voice")
+        self.preview_voice_btn.setObjectName("SecondaryIconButton")
+        self.preview_voice_btn.clicked.connect(self._on_preview_voice_clicked)
         tts_row.addWidget(tts_label)
         tts_row.addStretch(1)
         tts_row.addWidget(self.voice_combo)
+        tts_row.addWidget(self.preview_voice_btn)
         voice_layout.addLayout(tts_row)
+
+        tts_note = QLabel(
+            "Online Neural voices use free Edge Read Aloud synthesis ($0, no API key required) "
+            "and fall back automatically to local offline Windows voices when disconnected."
+        )
+        tts_note.setObjectName("SecondaryText")
+        tts_note.setWordWrap(True)
+        voice_layout.addWidget(tts_note)
 
         # Speech Speed slider (0.5x to 2.0x -> 50..200)
         speed_row = QHBoxLayout()
@@ -187,7 +321,7 @@ class SettingsPageWidget(QWidget):
         self.speed_slider = QSlider(Qt.Orientation.Horizontal)
         self.speed_slider.setRange(50, 200)
         self.speed_slider.setSingleStep(5)
-        self.speed_value_label = QLabel("1.00x")
+        self.speed_value_label = QLabel("0.93x")
         self.speed_value_label.setStyleSheet(f"color: {PALETTE['cyan']}; font-weight: 600; min-width: 48px;")
         self.speed_slider.valueChanged.connect(self._on_speed_preview)
         self.speed_slider.sliderReleased.connect(self._commit_speed)
@@ -290,6 +424,16 @@ class SettingsPageWidget(QWidget):
         self.gemini_key_status_label = QLabel("Gemini Key Status: Not configured")
         self.gemini_key_status_label.setObjectName("SecondaryText")
         ai_layout.addWidget(self.gemini_key_status_label)
+
+        self.gemini_key_help_label = QLabel(
+            'Get your own free Gemini API key at '
+            '<a href="https://aistudio.google.com/apikey" style="color: #00D9FF;">https://aistudio.google.com/apikey</a> '
+            '— stored locally per Windows user in Windows Credential Manager (never shared or bundled).'
+        )
+        self.gemini_key_help_label.setObjectName("SecondaryText")
+        self.gemini_key_help_label.setWordWrap(True)
+        self.gemini_key_help_label.setOpenExternalLinks(True)
+        ai_layout.addWidget(self.gemini_key_help_label)
 
         model_row = QHBoxLayout()
         model_lbl = QLabel("OpenAI Model")
@@ -420,6 +564,67 @@ class SettingsPageWidget(QWidget):
 
         layout.addWidget(ai_card)
 
+        # 3b. Trusted Automation Mode Card (Part 8 simplified permissions)
+        perm_card = QFrame()
+        perm_card.setObjectName("PanelCard")
+        perm_layout = QVBoxLayout(perm_card)
+        perm_layout.setContentsMargins(16, 14, 16, 14)
+        perm_layout.setSpacing(10)
+
+        perm_heading = QLabel("TRUSTED AUTOMATION & PERMISSIONS")
+        perm_heading.setObjectName("SectionHeader")
+        perm_layout.addWidget(perm_heading)
+
+        self.trusted_mode_checkbox = QCheckBox(
+            "Enable Trusted Automation Mode (automatically allow ordinary app, Chrome, YouTube, UI, "
+            "screenshot, folder, and dev-server tasks)"
+        )
+        self.trusted_mode_checkbox.toggled.connect(
+            lambda checked: self._emit_update({"trusted_desktop_mode": checked})
+        )
+        perm_layout.addWidget(self.trusted_mode_checkbox)
+
+        self.remember_permissions_checkbox = QCheckBox(
+            "Remember approved desktop permission categories when Trusted Automation Mode is disabled"
+        )
+        self.remember_permissions_checkbox.toggled.connect(
+            lambda checked: self._emit_update({"remember_approved_permissions": checked})
+        )
+        perm_layout.addWidget(self.remember_permissions_checkbox)
+
+        email_row = QHBoxLayout()
+        email_lbl = QLabel("Preferred Email Service")
+        email_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600; min-width: 210px;")
+        self.email_service_combo = QComboBox()
+        self.email_service_combo.addItem("Gmail Web (mail.google.com)", userData="gmail")
+        self.email_service_combo.addItem("Outlook Web (outlook.live.com)", userData="outlook")
+        self.email_service_combo.currentIndexChanged.connect(self._on_email_service_changed)
+        email_row.addWidget(email_lbl)
+        email_row.addStretch(1)
+        email_row.addWidget(self.email_service_combo)
+        perm_layout.addLayout(email_row)
+
+        self._tool_policy_combos: dict[str, QComboBox] = {}
+
+        perm_note = QLabel(
+            "Protected Actions Always Confirm: Sending emails or messages, payments/purchases, deleting files/folders, "
+            "publishing/submitting forms, installing software, changing security settings, sharing private data, "
+            "committing/pushing GitHub changes, and closing windows always require explicit confirmation."
+        )
+        perm_note.setObjectName("SecondaryText")
+        perm_note.setWordWrap(True)
+        perm_layout.addWidget(perm_note)
+
+        revoke_row = QHBoxLayout()
+        self.revoke_permissions_btn = QPushButton("Disable Trusted Mode & Require Confirmations")
+        self.revoke_permissions_btn.setObjectName("DangerOutlineButton")
+        self.revoke_permissions_btn.clicked.connect(self.revoke_permissions_requested.emit)
+        revoke_row.addWidget(self.revoke_permissions_btn)
+        revoke_row.addStretch(1)
+        perm_layout.addLayout(revoke_row)
+
+        layout.addWidget(perm_card)
+
         # 4. Storage & Diagnostics Card
         info_card = QFrame()
         info_card.setObjectName("PanelCard")
@@ -494,14 +699,33 @@ class SettingsPageWidget(QWidget):
         finally:
             self._loading = False
 
+    def populate_audio_outputs(self, devices: list[AudioOutputDeviceInfo], selected_id: str) -> None:
+        """Populate speaker/headphone playback device combo box from real system devices."""
+        self._loading = True
+        try:
+            self.audio_output_combo.clear()
+            self.audio_output_combo.addItem("System Default Output", userData="")
+            for dev in devices:
+                suffix = " (Default)" if dev.is_default else ""
+                self.audio_output_combo.addItem(f"{dev.name}{suffix}", userData=dev.name)
+            idx = self.audio_output_combo.findData(selected_id)
+            self.audio_output_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        finally:
+            self._loading = False
+
     def populate_voices(self, voices: list[VoiceInfo], selected_name: str) -> None:
-        """Populate TTS voice selection combo box from installed Windows voices."""
+        """Populate TTS voice selection combo box with neural online and local offline voices."""
         self._loading = True
         try:
             self.voice_combo.clear()
-            self.voice_combo.addItem("System Default Voice", userData="")
+            self.voice_combo.addItem(
+                "Recommended Natural Voice (Auto Neural + Offline Fallback)",
+                userData="",
+            )
             for voice in voices:
-                self.voice_combo.addItem(f"{voice.name} ({voice.locale})", userData=voice.name)
+                mode_tag = "Online Neural" if getattr(voice, "is_neural", False) else "Offline"
+                tag = voice.role or voice.locale
+                self.voice_combo.addItem(f"[{mode_tag}] {tag} ({voice.name})", userData=voice.name)
             idx = self.voice_combo.findData(selected_name)
             self.voice_combo.setCurrentIndex(idx if idx >= 0 else 0)
         finally:
@@ -572,18 +796,43 @@ class SettingsPageWidget(QWidget):
                 self.theme_combo.setCurrentIndex(idx)
 
             self.startup_checkbox.setChecked(bool(public_settings.get("launch_on_startup", False)))
+            self.tray_checkbox.setChecked(bool(public_settings.get("minimize_to_tray", False)))
             self.sound_checkbox.setChecked(bool(public_settings.get("sound_effects_enabled", True)))
             self.animations_checkbox.setChecked(bool(public_settings.get("animations_enabled", True)))
 
             self.voice_input_checkbox.setChecked(bool(public_settings.get("voice_input_enabled", True)))
             self.voice_output_checkbox.setChecked(bool(public_settings.get("voice_output_enabled", True)))
+            self.wake_word_checkbox.setChecked(bool(public_settings.get("wake_word_enabled", False)))
+
+            self.trusted_mode_checkbox.setChecked(bool(public_settings.get("trusted_desktop_mode", False)))
+            self.remember_permissions_checkbox.setChecked(bool(public_settings.get("remember_approved_permissions", False)))
+            for key, combo in self._tool_policy_combos.items():
+                val = str(public_settings.get(key, "ask"))
+                idx = combo.findData(val)
+                if idx >= 0:
+                    combo.setCurrentIndex(idx)
 
             provider = str(public_settings.get("stt_provider", "offline_vosk"))
             p_idx = self.stt_provider_combo.findData(provider)
             if p_idx >= 0:
                 self.stt_provider_combo.setCurrentIndex(p_idx)
 
-            rate = float(public_settings.get("speech_rate", 1.0))
+            v_engine = str(public_settings.get("voice_engine_mode", "gemini_live"))
+            ve_idx = self.voice_engine_combo.findData(v_engine)
+            if ve_idx >= 0:
+                self.voice_engine_combo.setCurrentIndex(ve_idx)
+
+            live_mod = str(public_settings.get("gemini_live_model", "gemini-3.8-live"))
+            lm_idx = self.live_model_combo.findData(live_mod)
+            if lm_idx >= 0:
+                self.live_model_combo.setCurrentIndex(lm_idx)
+
+            live_voice = str(public_settings.get("gemini_live_voice", "Aoede"))
+            lv_idx = self.live_voice_combo.findData(live_voice)
+            if lv_idx >= 0:
+                self.live_voice_combo.setCurrentIndex(lv_idx)
+
+            rate = float(public_settings.get("speech_rate", 0.93))
             self.speed_slider.setValue(int(round(rate * 100)))
             self.speed_value_label.setText(f"{rate:.2f}x")
 
@@ -595,6 +844,31 @@ class SettingsPageWidget(QWidget):
             m_idx = self.mic_combo.findData(mic_id)
             if m_idx >= 0:
                 self.mic_combo.setCurrentIndex(m_idx)
+
+            out_id = str(public_settings.get("audio_output_device_id", ""))
+            o_idx = self.audio_output_combo.findData(out_id)
+            if o_idx >= 0:
+                self.audio_output_combo.setCurrentIndex(o_idx)
+
+            mic_sens = float(public_settings.get("mic_sensitivity", 1.0))
+            self.mic_sensitivity_slider.setValue(int(round(mic_sens * 100)))
+            self.mic_sens_value_label.setText(f"{mic_sens:.2f}x")
+
+            tail_ms = int(public_settings.get("playback_tail_delay_ms", 400))
+            self.tail_delay_slider.setValue(tail_ms)
+            self.tail_delay_value_label.setText(f"{tail_ms} ms")
+
+            self.voice_barge_in_check.setChecked(bool(public_settings.get("voice_barge_in_enabled", False)))
+
+            shortcut_seq = str(public_settings.get("stop_speaking_shortcut", "Ctrl+Shift+X"))
+            sc_idx = self.stop_shortcut_combo.findData(shortcut_seq)
+            if sc_idx >= 0:
+                self.stop_shortcut_combo.setCurrentIndex(sc_idx)
+
+            email_svc = str(public_settings.get("preferred_email_service", "gmail"))
+            e_idx = self.email_service_combo.findData(email_svc)
+            if e_idx >= 0:
+                self.email_service_combo.setCurrentIndex(e_idx)
 
             voice_name = str(public_settings.get("voice_name", ""))
             v_idx = self.voice_combo.findData(voice_name)
@@ -628,7 +902,7 @@ class SettingsPageWidget(QWidget):
             )
 
             self.version_label.setText(
-                f"{public_settings.get('app_name', 'ORBIT AI')} v{public_settings.get('version', '0.4.0')}"
+                f"{public_settings.get('app_name', 'ORBIT AI')} v{public_settings.get('version', APP_VERSION)}"
             )
             self.data_dir_label.setText(str(Path(str(public_settings.get("data_dir", "")))))
         finally:
@@ -640,21 +914,82 @@ class SettingsPageWidget(QWidget):
             if theme_key:
                 self._emit_update({"theme": str(theme_key)})
 
+    def _on_tool_policy_changed(self, setting_key: str, combo: QComboBox) -> None:
+        if not self._loading:
+            val = combo.itemData(combo.currentIndex())
+            if val:
+                self._emit_update({setting_key: str(val)})
+
     def _on_stt_provider_changed(self, index: int) -> None:
         if not self._loading:
             provider = self.stt_provider_combo.itemData(index)
             if provider:
                 self._emit_update({"stt_provider": str(provider)})
 
+    def _on_voice_engine_changed(self, index: int) -> None:
+        if not self._loading:
+            mode = self.voice_engine_combo.itemData(index)
+            if mode:
+                self._emit_update({"voice_engine_mode": str(mode)})
+
+    def _on_live_model_changed(self, index: int) -> None:
+        if not self._loading:
+            model = self.live_model_combo.itemData(index)
+            if model:
+                self._emit_update({"gemini_live_model": str(model)})
+
+    def _on_live_voice_changed(self, index: int) -> None:
+        if not self._loading:
+            voice = self.live_voice_combo.itemData(index)
+            if voice:
+                self._emit_update({"gemini_live_voice": str(voice)})
+
     def _on_mic_changed(self, index: int) -> None:
         if not self._loading:
             device_id = self.mic_combo.itemData(index)
             self._emit_update({"microphone_device_id": str(device_id or "")})
 
+    def _on_audio_output_changed(self, index: int) -> None:
+        if not self._loading:
+            device_id = self.audio_output_combo.itemData(index)
+            self._emit_update({"audio_output_device_id": str(device_id or "")})
+
+    def _on_mic_sens_preview(self, value: int) -> None:
+        self.mic_sens_value_label.setText(f"{value / 100.0:.2f}x")
+        if not self._loading and not self.mic_sensitivity_slider.isSliderDown():
+            self._emit_update({"mic_sensitivity": round(value / 100.0, 2)})
+
+    def _commit_mic_sens(self) -> None:
+        self._emit_update({"mic_sensitivity": round(self.mic_sensitivity_slider.value() / 100.0, 2)})
+
+    def _on_tail_delay_preview(self, value: int) -> None:
+        self.tail_delay_value_label.setText(f"{int(value)} ms")
+        if not self._loading and not self.tail_delay_slider.isSliderDown():
+            self._emit_update({"playback_tail_delay_ms": int(value)})
+
+    def _commit_tail_delay(self) -> None:
+        self._emit_update({"playback_tail_delay_ms": int(self.tail_delay_slider.value())})
+
+    def _on_stop_shortcut_changed(self, index: int) -> None:
+        if not self._loading:
+            seq = self.stop_shortcut_combo.itemData(index)
+            if seq:
+                self._emit_update({"stop_speaking_shortcut": str(seq)})
+
+    def _on_email_service_changed(self, index: int) -> None:
+        if not self._loading:
+            svc = self.email_service_combo.itemData(index)
+            if svc:
+                self._emit_update({"preferred_email_service": str(svc)})
+
     def _on_voice_changed(self, index: int) -> None:
         if not self._loading:
             voice_name = self.voice_combo.itemData(index)
             self._emit_update({"voice_name": str(voice_name or "")})
+
+    def _on_preview_voice_clicked(self) -> None:
+        voice_name = str(self.voice_combo.currentData() or "")
+        self.preview_voice_requested.emit(voice_name)
 
     def _on_speed_preview(self, value: int) -> None:
         self.speed_value_label.setText(f"{value / 100.0:.2f}x")

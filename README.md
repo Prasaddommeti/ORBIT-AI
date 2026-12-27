@@ -2,42 +2,86 @@
 
 **Tagline:** *Your AI. Your Desktop. Your Universe.*
 
-ORBIT AI is a native Windows 10 / Windows 11 desktop AI assistant built with Python and PySide6.  
-This repository currently implements **Part 1 (Project Foundation)**, **Part 2 (Futuristic UI)**, **Part 3 (Voice Intelligence)**, and **Part 4 (AI Brain, Intelligence & Reasoning Engine)**.
+**ORBIT AI** (`v0.4.0`) is a native Windows 10 / Windows 11 desktop AI assistant built with Python, **PySide6 (Qt6)**, and **SQLite**. It combines a futuristic holographic interface, offline-first **"Hey ORBIT"** wake-word detection, real-time **Gemini Live** voice conversation + offline Vosk/SAPI fallback, hybrid cloud/local AI reasoning led by **Google Gemini**, Windows desktop automation, persistent user-approved memory, and strict security boundaries.
+
+> **Project Status:** Parts 1–4, Gemini Live real-time voice, desktop/browser UI automation, performance stability fixes, Windows auto-startup, system tray foreground wake, and ChatGPT-style conversation UI are implemented and verified.
 
 ---
 
-## Implemented Features (Parts 1–4)
+## Key Features
 
-- **Native Windows Desktop Window (`PySide6`)**:
-  - Visible application window with taskbar presence, minimize/maximize/restore/close controls, and responsive resizing.
-  - Single-instance Windows mutex guard to prevent accidental duplicate instances.
-- **Futuristic Dark Orbital UI & Dashboard**:
-  - Animated holographic AI Core with micro-particles and all 7 `AppState` visuals (`IDLE`, `LISTENING`, `THINKING`, `EXECUTING`, `WAITING_FOR_APPROVAL`, `COMPLETED`, `ERROR`).
-  - Navigation Sidebar (`Dashboard`, `Conversation`, `Activity`, `Integrations`, `Settings`), multi-theme selector, Quick Actions, and live Windows System Health telemetry.
-- **Voice Intelligence & Speech Interface (Part 3)**:
-  - Offline-first Vosk speech-to-text + optional explicit online Google Speech, native Windows `QtTextToSpeech` (`winrt`/`sapi`), continuous Voice Mode, and 18-bar waveform visualizer.
-- **AI Brain, Reasoning, Memory & Tools (Part 4 + Gemini Integration)**:
-  - **Hybrid Provider Architecture:** Google Gemini primary provider via the official `google-genai` SDK (`gemini-3.5-flash-lite` default with selectable Gemini models), plus OpenAI / OpenAI-compatible SSE streaming provider and local Ollama NDJSON streaming provider with automatic fallback when configured and reachable.
-  - **Secure Credential Storage:** API keys stored in Windows Credential Manager (`advapi32.dll`) or environment variables (`ORBIT_AI_GEMINI_API_KEY` / `GEMINI_API_KEY` / `GOOGLE_API_KEY`, `ORBIT_AI_OPENAI_API_KEY` / `OPENAI_API_KEY`) — never hardcoded or saved in plaintext SQLite/logs.
-  - **Streaming & Cancellation:** Non-blocking `QThread` streaming directly into the Conversation panel with instant `Cancel AI` support.
-  - **Short-Term & Long-Term Memory:** Bounded conversational context plus SQLite `memories` table (`schema v2`) with user-approved saving and full `MemoryManagerDialog` inspection/edit/delete UI.
-  - **Intent Detection & Allow-Listed Tools:** `IntentDetector` + `ToolRegistry` (`get_system_info`, `open_browser`, `open_file_explorer`, `take_screenshot`, `save_memory`) with `WAITING_FOR_APPROVAL` confirmation prompts and zero arbitrary shell execution.
-
----
-
-## Requirements
-
-- Windows 10 or Windows 11
-- Python **3.11+** (tested on Python 3.13.1)
-- Git
+- **Native Windows Desktop Application & Startup Integration (`PySide6`)**
+  - Responsive window (`1280×820` default, `1020×660` minimum) with Windows taskbar & **System Tray** support (**Hide to Tray**, tray menu, optional **Minimize to Tray on close**), single-instance mutex protection (`Local\ORBIT_AI_SINGLE_INSTANCE_MUTEX`) that raises the running window on duplicate launch, and per-user **Windows Auto-Startup** toggle (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, launching GUI cleanly via `pythonw.exe --startup`).
+- **Always-Available Offline Wake Word ("Hey ORBIT") & Foreground Restore**
+  - Lightweight offline **Vosk** grammar detector runs locally without requiring internet or Gemini. Calling **"Hey ORBIT"** while ORBIT is minimized, behind other apps, or hidden in the system tray automatically brings ORBIT AI to the foreground and activates the voice interface without duplicate microphone streams.
+  - When offline, ORBIT automatically activates offline voice + local desktop commands and clearly explains when online Gemini features require an internet connection.
+- **Real-Time Voice (Gemini Live) & Classic Offline Speech Interface**
+  - Bidirectional **Gemini Live** native audio streaming (`16 kHz` PCM mic in / `24 kHz` PCM audio out) with barge-in interruption and **Stop Speaking**.
+  - Instant switch in **Settings** to **Classic Pipeline** using offline **Vosk** speech-to-text + Windows TTS (`neural+sapi` with local SAPI fallback when offline).
+- **ChatGPT-Style Conversation Interface & Memory**
+  - Right-aligned User bubbles and left-aligned ORBIT AI bubbles with multiline paragraph/code formatting, timestamps, coalesced non-blocking streaming updates, auto-scroll, **New Chat** (preserves memories), and **Clear Chat** (resets UI, DB history, audio playback, and pending turns cleanly).
+  - Bounded conversational context per request plus persistent SQLite `memories` table (`schema v2`) with user-approved saving and **Memory Manager** UI.
+- **Futuristic Holographic UI & Approval-Gated Desktop Automation**
+  - Animated `QPainter` AI Core visualizing all 7 operational states (`IDLE`, `LISTENING`, `THINKING`, `EXECUTING`, `WAITING_FOR_APPROVAL`, `COMPLETED`, `ERROR`).
+  - Safe Quick Actions & Win32 UI Automation (`open_chrome`, `open_browser`, `open_file_explorer`, `open_vscode`, `take_screenshot`, `get_system_info`, `desktop_interact`, `prepare_email_draft`, confirmation-gated `send_email`) with persistent per-tool permission policies (`Settings → Trusted Desktop Actions`).
+- **Security & Privacy First**
+  - API keys are stored natively in **Windows Credential Manager** (`advapi32.dll`) or environment variables — never hardcoded, saved in SQLite `app_settings`, or written to logs.
+  - No unrestricted shell execution; email sending, file changes, and sensitive actions always require explicit confirmation.
 
 ---
 
-## Python Environment Setup & Installation
+## Screenshots
+
+### Dashboard & Holographic AI Core
+![ORBIT AI Dashboard](docs/images/dashboard.png)
+
+### Settings — Voice, Google Gemini, OpenAI & Ollama Configuration
+![ORBIT AI Settings and Gemini Configuration](docs/images/settings-gemini.png)
+
+---
+
+## Architecture Overview
+
+ORBIT AI cleanly separates UI widgets, orchestration, persistence, and security:
+
+- `main.py` — Application bootstrap, frozen/source asset resolution, single-instance guard, clean shutdown.
+- `config/` — `AppSettings` & `AIProviderConfig` resolving per-user `%LOCALAPPDATA%\ORBIT-AI\` data/log/model folders.
+- `core/` — `AppController`, `EventManager` (Qt signal bus), and `AppState` lifecycle machine.
+- `database/` — Versioned `DatabaseManager` (`schema v2`: `app_settings`, `activity_logs`, `conversations`, `memories`) using parameterized SQL.
+- `services/` — Hybrid AI engine (`gemini_provider.py`, `openai_provider.py`, `ollama_provider.py`, `ai_engine.py`, `context_manager.py`, `memory_manager.py`, `intent_detector.py`, `tool_registry.py`), voice stack (`audio_manager.py`, `speech_to_text.py`, `text_to_speech.py`, `voice_controller.py`), logging, quick actions, and Windows Credential Manager security utilities.
+- `ui/` — `MainWindow`, QSS themes, holographic AI Core, Conversation feed, Voice visualizer, Memory dialog, and Settings page.
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for full component and state-machine details.
+
+---
+
+## Installation Guide (Windows 10 / Windows 11)
+
+### System Requirements (Windows 10 / Windows 11)
+
+- **Operating System:** Windows 10 or Windows 11 (64-bit / x64)
+- **Disk Space:** ~300 MB for the standalone Windows installation (+ ~40 MB optional offline Vosk speech model)
+- **Python (Source Installs Only):** 3.11 or newer (tested on Python 3.13.1) — not required when using the Windows installer
+- **Audio Hardware:** Working microphone for voice input/wake word and speakers/headphones for TTS (app still runs cleanly for text chat without audio hardware)
+- **Git:** Optional (needed only when cloning from source)
+
+### Option A — Download Windows Installer (No Python Required)
+
+1. Download **`ORBIT-AI-Setup-0.4.0-win64.exe`** from [GitHub Releases](https://github.com/Prasaddommeti/ORBIT-AI/releases).
+2. *(Recommended)* Verify the SHA-256 checksum matches the `v0.4.0` release checksum (`430EBC071F0AA5FD5E7D588D9D320A68B1731464CC21EE3CA15B46B910A04477`):
+   ```powershell
+   Get-FileHash .\ORBIT-AI-Setup-0.4.0-win64.exe -Algorithm SHA256
+   ```
+3. Run the installer — it installs cleanly per user into `%LOCALAPPDATA%\Programs\ORBIT AI` without requiring Administrator privileges, and includes standard **Add or Remove Programs** uninstallation (preserving your `%LOCALAPPDATA%\ORBIT-AI` database, memories, logs, and Vosk models).
+4. **First-Time Quick Start:** Open **ORBIT AI** → try offline commands right away (`"what time is it"`, `"system info"`) → go to **Settings** to paste your own Gemini API key (`Save Key` + `Test AI Connection`) and download the `~40 MB` offline Vosk speech model.
+
+> **Installer Testing Notice:** The `v0.4.0` executable passed isolated frozen startup checks on Windows 11, while clean-machine VM install/uninstall verification is still pending. Windows Defender SmartScreen may warn on unsigned binaries; always verify the SHA-256 checksum before running.
+
+### Option B — Run from Source
 
 ```powershell
-# 1. Navigate to the project root
+# 1. Clone the repository
+git clone https://github.com/Prasaddommeti/ORBIT-AI.git
 cd ORBIT-AI
 
 # 2. Create a virtual environment
@@ -48,27 +92,88 @@ python -m venv .venv
 
 # 4. Install dependencies
 pip install -r requirements.txt
-```
 
----
-
-## Launch ORBIT AI
-
-With the virtual environment activated:
-
-```powershell
+# 5. Launch ORBIT AI
 python main.py
 ```
 
-Or directly via the virtual environment interpreter:
+Or launch directly without activating the shell:
 
 ```powershell
 .\.venv\Scripts\python.exe main.py
 ```
 
+> **User Data Storage Location:** ORBIT AI automatically initializes `%LOCALAPPDATA%\ORBIT-AI\` (`data\orbit_ai.db`, `logs\orbit_ai.log`, `models\`, `screenshots\`). Override with `ORBIT_AI_DATA_DIR` if needed.
+
 ---
 
-## Run Automated Tests
+## AI Provider Setup Guides
+
+### 1. Google Gemini API Key Setup (Recommended / Primary)
+
+Every user configures their own free or paid Gemini API key locally — no developer key is ever bundled or shared.
+
+1. Create your own Gemini API key at **Google AI Studio**: <https://aistudio.google.com/apikey>.
+2. Open ORBIT AI → **Settings** → **AI Configuration & Memory**.
+3. Set **AI Provider** to **Google Gemini (Primary)** (or **Auto**).
+4. Select or enter a supported model in **Gemini Model** (default: `gemini-3.5-flash-lite`).
+5. Paste your key into the masked **Gemini API Key (Vault)** field and click **Save Key** (stored securely per Windows user in **Windows Credential Manager** under `ORBIT-AI/gemini_api_key`).
+6. Click **Test AI Connection** to verify connectivity and refresh supported models.
+
+> **Possible API Usage Charges:** ORBIT AI software itself is completely free and open-source. However, cloud AI requests (**Google Gemini API**, **Gemini Live**, or **OpenAI-compatible** providers) run under **your own API key** and are governed by your provider's free-tier quota limits or pay-as-you-go billing rates. Monitor usage in your provider console, or use offline local models via **Ollama** (`$0`).
+
+*Optional environment variable fallback (session-only, never committed to files):*
+
+```powershell
+$env:ORBIT_AI_GEMINI_API_KEY = "your-key-here"
+# Also recognized: GEMINI_API_KEY or GOOGLE_API_KEY
+```
+
+### 2. Ollama Local AI Setup (Offline / Fallback)
+
+1. Install **Ollama** on Windows from `https://ollama.com/` and ensure the local server is running (default endpoint: `http://127.0.0.1:11434`).
+2. Pull a local chat model:
+   ```powershell
+   ollama pull llama3.2
+   ```
+3. In ORBIT AI **Settings → AI Configuration & Memory**:
+   - Select **Local Ollama (Offline)** as **AI Provider** (or enable **Allow automatic fallback to local Ollama** alongside a cloud provider).
+   - Confirm **Local Ollama Model / URL** (`llama3.2` and `http://127.0.0.1:11434`).
+   - Click **Test Connection**.
+
+### 3. OpenAI or OpenAI-Compatible Endpoint Setup (Optional)
+
+In **Settings → AI Configuration & Memory**, select **OpenAI / Compatible API**, enter your model name (`gpt-4o-mini`) and endpoint URL (`https://api.openai.com/v1`), save your key to **OpenAI API Key (Vault)** (`ORBIT-AI/openai_api_key`), and click **Test Connection**.
+
+---
+
+## Voice & Microphone Setup Guide
+
+ORBIT AI uses **offline Vosk** speech recognition by default so microphone audio stays local unless you explicitly choose online recognition.
+
+1. Go to **Settings → Voice Settings**.
+2. Keep **Speech Recognition Engine** set to **Offline (Vosk)**.
+3. If prompted that the offline model is not installed, click the **Download Offline Voice Model (~40 MB)** button in Settings, or place an unpacked Vosk model (such as `vosk-model-small-en-us-0.15`) inside `%LOCALAPPDATA%\ORBIT-AI\models\` (or set `ORBIT_AI_VOSK_MODEL_DIR`).
+4. Choose your **Microphone Device**, **ORBIT Voice**, **Speech Speed**, and **Speech Volume**.
+5. Use **Test Microphone** and **Test Voice** in Settings to verify real capture and speaker output.
+6. On the Dashboard/Conversation bar:
+   - Click **Start Talking** for continuous voice conversation (streams recognized speech live and resumes listening automatically after ORBIT finishes speaking until you say **"Goodbye ORBIT"** / **"Stop Listening"** or click **Stop**).
+   - Click **Stop** anytime to immediately halt recording, TTS playback, or an active AI turn without triggering microphone echo.
+   - Toggle **Wake Word** (`"Hey ORBIT"`) in **Settings** or the system tray menu. Saying **"Hey ORBIT"** works offline even while minimized or hidden via **Hide to Tray**, automatically restoring ORBIT AI to the foreground and listening cleanly.
+
+---
+
+## Windows Auto-Startup, Offline vs. Online & Chat Guide
+
+- **Automatic Windows Startup:** Enable **Launch ORBIT AI automatically when Windows starts** in **Settings → General & Interface**. ORBIT registers a per-user `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ORBIT_AI` entry launching `pythonw.exe` cleanly with `--startup` and single-instance protection (so duplicate launches bring the existing window forward instead of spawning extra processes).
+- **Offline Behavior:** Offline Vosk wake-word (`"Hey ORBIT"`), local time/date/help queries, local desktop commands (`open chrome`, `open file explorer`, `open vs code`, `take screenshot`, `system info`), and local Windows SAPI TTS work without internet. Online Gemini chat / Gemini Live clearly inform you when an internet connection is required.
+- **ChatGPT-Style Conversation & Clear Chat:** User messages appear on the right and ORBIT AI responses appear on the left with readable paragraphs, inline code formatting, timestamps, auto-scroll, **New Chat** (preserves memories), and **Clear Chat** (clears visible UI, SQLite chat history, audio playback, and active turns cleanly without deleting settings).
+
+---
+
+## Running Automated Tests
+
+All tests use isolated temporary directories and mocked provider/hardware harnesses cleanly separated from your live Windows Credential Manager keys and local database (`tests/conftest.py`):
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v
@@ -76,15 +181,45 @@ Or directly via the virtual environment interpreter:
 
 ---
 
-## Project Architecture
+## Known Limitations & Privacy Notes
+
+- **Windows Only for Native Automation & Vault:** Windows Credential Manager (`advapi32.dll`), HKCU startup registration, SAPI TTS, and Win32 UI Automation target Windows 10/11 (x64) only.
+- **UI-Locked & Protected Windows:** Elevated (Administrator) Windows apps, UAC prompts, DRM-protected frames, or anti-bot/CAPTCHA gates cannot and will not be bypassed by desktop automation.
+- **Internet vs. Offline Scope:** Cloud Gemini reasoning, Gemini Live real-time audio, and optional Edge Neural TTS require internet access (and a user-supplied Gemini API key for Gemini). Offline wake word (`"Hey ORBIT"`), local Vosk transcription, local Windows SAPI TTS, and built-in desktop commands work offline, or you can configure local Ollama.
+- **Upstream Gemini Availability & Latency:** Real-time response latency depends on upstream Gemini service health (`429`/`503` transient errors retry briefly) and network conditions.
+- **First-Time Offline Speech Setup:** The `~40 MB` Vosk English model is not committed to Git or forced into the base installer; ORBIT downloads it on demand into `%LOCALAPPDATA%\ORBIT-AI\models\`.
+
+## Packaging & Windows Installer
+
+Ready to distribute ORBIT AI as a standalone Windows application (`PyInstaller --onedir` + `Inno Setup`) without requiring end users to install Python? Ready-to-use specs and security checks are provided in [`packaging/orbit_ai.spec`](packaging/orbit_ai.spec), [`packaging/installer.iss`](packaging/installer.iss), and [docs/PACKAGING.md](docs/PACKAGING.md).
+
+---
+
+## Troubleshooting
+
+| Symptom | Likely Cause & Fix |
+|---|---|
+| **"ORBIT AI is already running."** | Single-instance mutex (`Local\ORBIT_AI_SINGLE_INSTANCE_MUTEX`) detected an active ORBIT AI window. Bring the existing window to focus or wait a few seconds after closing it before relaunching. |
+| **Gemini returns `404 NOT_FOUND` for an older model** | Older models (such as deprecated previews) may be unavailable to newer API keys. Keep the default `gemini-3.5-flash-lite` or run **Test Connection** in Settings to populate currently available models. |
+| **Gemini returns `429` or `503` error** | API quota/rate limit reached or transient preview model load. Wait briefly and retry, switch to `gemini-3.5-flash-lite`, or enable local Ollama fallback. |
+| **Offline Voice says Vosk model missing** | Open **Settings → Voice Settings** and download `vosk-model-small-en-us-0.15` into `%LOCALAPPDATA%\ORBIT-AI\models\`, or ensure internet access for the one-time download. |
+| **No microphone audio captured** | Check Windows **Settings → Privacy & security → Microphone** permissions for desktop apps, click **Refresh** next to **Microphone Device** in ORBIT AI Settings, and run **Test Microphone**. |
+| **Need a clean runtime data reset** | Close ORBIT AI and inspect/back up `%LOCALAPPDATA%\ORBIT-AI\data\orbit_ai.db` and `%LOCALAPPDATA%\ORBIT-AI\logs\orbit_ai.log`. API keys remain safely in Windows Credential Manager until cleared from Settings. |
+
+---
+
+## Project Structure
 
 ```text
 ORBIT-AI/
 ├── main.py
 ├── requirements.txt
 ├── README.md
-├── .gitignore
+├── CONTRIBUTING.md
+├── CODE_OF_CONDUCT.md
+├── SECURITY.md
 ├── LICENSE
+├── .gitignore
 ├── config/
 │   ├── __init__.py
 │   └── settings.py
@@ -93,6 +228,32 @@ ORBIT-AI/
 │   ├── app_controller.py
 │   ├── event_manager.py
 │   └── state.py
+├── database/
+│   ├── __init__.py
+│   └── db_manager.py
+├── services/
+│   ├── __init__.py
+│   ├── ai_engine.py
+│   ├── ai_provider.py
+│   ├── audio_manager.py
+│   ├── context_manager.py
+│   ├── desktop_automation_service.py
+│   ├── gemini_live_service.py
+│   ├── gemini_provider.py
+│   ├── intent_detector.py
+│   ├── logging_service.py
+│   ├── memory_manager.py
+│   ├── neural_tts_provider.py
+│   ├── ollama_provider.py
+│   ├── openai_provider.py
+│   ├── permission_service.py
+│   ├── quick_actions_service.py
+│   ├── security_service.py
+│   ├── speech_to_text.py
+│   ├── text_to_speech.py
+│   ├── tool_registry.py
+│   ├── voice_controller.py
+│   └── wake_word_service.py
 ├── ui/
 │   ├── __init__.py
 │   ├── main_window.py
@@ -108,76 +269,53 @@ ORBIT-AI/
 │       ├── sidebar.py
 │       ├── status_panel.py
 │       └── voice_visualizer.py
-├── database/
-│   ├── __init__.py
-│   └── db_manager.py
-├── services/
-│   ├── __init__.py
-│   ├── ai_engine.py
-│   ├── ai_provider.py
-│   ├── audio_manager.py
-│   ├── context_manager.py
-│   ├── gemini_provider.py
-│   ├── intent_detector.py
-│   ├── logging_service.py
-│   ├── memory_manager.py
-│   ├── ollama_provider.py
-│   ├── openai_provider.py
-│   ├── quick_actions_service.py
-│   ├── security_service.py
-│   ├── speech_to_text.py
-│   ├── text_to_speech.py
-│   ├── tool_registry.py
-│   └── voice_controller.py
 ├── assets/
-│   ├── icons/
-│   │   └── orbit_logo.svg
+│   ├── icons/orbit_logo.svg
 │   └── images/
-├── tests/
-│   ├── conftest.py
-│   ├── test_ai_part4.py
-│   ├── test_database.py
-│   ├── test_gemini_provider.py
-│   ├── test_settings.py
-│   ├── test_startup.py
-│   ├── test_ui_part2.py
-│   └── test_voice_part3.py
-└── docs/
-    └── ARCHITECTURE.md
-```
-
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for detailed component boundaries and state machine documentation.
-
----
-
-## Future Development Roadmap
-
-- **Part 1:** Project Foundation *(Completed)*
-- **Part 2:** Futuristic UI & Interface Upgrade *(Completed)*
-- **Part 3:** Voice Intelligence & Speech Interface *(Completed)*
-- **Part 4:** AI Brain, Intelligence & Reasoning Engine *(Completed)*
-- **Part 5:** Windows Desktop Automation
-- **Part 6:** Gmail, WhatsApp and Messaging Integrations
-- **Part 7:** API Integration Hub
-- **Part 8:** Memory and Personalization
-- **Part 9:** Coding and Productivity Assistant
-- **Part 10:** Security, Testing, Installer and GitHub Release
-
----
-
-## Publishing to GitHub
-
-1. Create an empty repository on GitHub (e.g., `ORBIT-AI`).
-2. Add the remote and push from your local repository:
-
-```powershell
-git remote add origin https://github.com/<your-username>/ORBIT-AI.git
-git branch -M main
-git push -u origin main
+│       └── .gitkeep
+├── docs/
+│   ├── ARCHITECTURE.md
+│   ├── PACKAGING.md
+│   └── images/
+│       ├── dashboard.png
+│       └── settings-gemini.png
+├── packaging/
+│   ├── orbit_ai.spec
+│   └── installer.iss
+└── tests/
+    ├── conftest.py
+    ├── test_ai_part4.py
+    ├── test_database.py
+    ├── test_gemini_provider.py
+    ├── test_part5_1_windows_control.py
+    ├── test_part6_desktop_whatsapp_chat.py
+    ├── test_part7_2_automation.py
+    ├── test_part7_3_reliability.py
+    ├── test_part8_trusted_automation.py
+    ├── test_part9_wake_word_reliability.py
+    ├── test_phase12_fixes.py
+    ├── test_phase6_stability.py
+    ├── test_settings.py
+    ├── test_ui_part2.py
+    ├── test_ui_simplification_and_voice_reliability.py
+    ├── test_visual_phase2.py
+    ├── test_voice_echo_and_interruption.py
+    └── test_voice_quality.py
 ```
 
 ---
 
-## License
+## Community, Security & License
 
-MIT License — see [LICENSE](LICENSE).
+- [Contributing Guidelines](CONTRIBUTING.md)
+- [Code of Conduct](CODE_OF_CONDUCT.md)
+- [Security Policy](SECURITY.md)
+- [Third-Party Notices](THIRD_PARTY_NOTICES.md)
+- ORBIT AI source code is licensed under the [MIT License](LICENSE). Standalone Windows binaries bundle unmodified third-party runtime libraries under their respective open-source licenses (including LGPL-3.0, Apache-2.0, BSD, MIT, and MPL-2.0).
+
+---
+
+## Future Roadmap
+
+- **Signed Windows Releases & CI Verification:** Authenticode-signed installer binaries, automated GitHub Actions test & secret-scan workflows, and optional offline installer variant pre-bundling the Vosk English model.
+- **Expanded Multimodal & Multi-App Connectors:** Broader local plugin/connector ecosystem respecting `WindowsCredentialStore` and explicit `WAITING_FOR_APPROVAL` gates.

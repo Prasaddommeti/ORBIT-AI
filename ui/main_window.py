@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, Qt, QTimer
-from PySide6.QtGui import QCloseEvent, QIcon
+from PySide6.QtGui import QAction, QCloseEvent, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QFrame,
     QGraphicsOpacityEffect,
@@ -14,19 +15,24 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
     QStackedWidget,
+    QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
 
 from core.app_controller import AppController
 from core.state import STATE_METADATA, AppState
+from services.security_service import activate_window_hwnd
 from ui.components import (
     AICoreWidget,
     CommandInputWidget,
     ConversationPanelWidget,
+    ExecutionOverlayBar,
+    FloatingAgentHUD,
     MemoryManagerDialog,
     QuickActionsWidget,
     SettingsPageWidget,
@@ -43,7 +49,8 @@ class MainWindow(QMainWindow):
     def __init__(self, controller: AppController, assets_dir: Path | None = None) -> None:
         super().__init__()
         self.controller = controller
-        self.assets_dir = assets_dir or (Path(__file__).resolve().parent.parent / "assets")
+        base_dir = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+        self.assets_dir = assets_dir or (base_dir / "assets")
 
         self.setWindowTitle(f"{controller.settings.app_name} — {controller.settings.tagline}")
         self.setMinimumSize(1020, 660)
@@ -56,14 +63,23 @@ class MainWindow(QMainWindow):
 
         self._section_indices: dict[str, int] = {}
         self._page_transition: QPropertyAnimation | None = None
+        self._force_quit = False
+        self._tray_icon: QSystemTrayIcon | None = None
+        self._tray_wake_action: QAction | None = None
 
         self._health_timer = QTimer(self)
         self._health_timer.setInterval(10000)
         self._health_timer.timeout.connect(self.controller.refresh_system_health)
 
         self._build_ui(logo_path)
+        self._setup_tray(logo_path)
         self._connect_signals()
         self.controller.set_approval_handler(self._confirm_tool_execution)
+        self._stop_speaking_shortcut = QShortcut(
+            QKeySequence(self.controller.settings.stop_speaking_shortcut or "Ctrl+Shift+X"),
+            self,
+        )
+        self._stop_speaking_shortcut.activated.connect(self.controller.stop_voice_and_ai)
         self._health_timer.start()
 
     def _build_ui(self, logo_path: Path) -> None:
@@ -76,6 +92,11 @@ class MainWindow(QMainWindow):
         root_layout.setSpacing(0)
 
         root_layout.addWidget(self._build_header(logo_path))
+
+        self.execution_overlay = ExecutionOverlayBar(self)
+        self.floating_hud = FloatingAgentHUD()
+        self._hud_enabled = False
+        root_layout.addWidget(self.execution_overlay)
 
         body_layout = QHBoxLayout()
         body_layout.setContentsMargins(0, 0, 0, 0)
@@ -125,6 +146,11 @@ class MainWindow(QMainWindow):
         self.header_status_badge.setFixedHeight(28)
         self.header_status_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.header_status_badge)
+
+        self.header_tray_btn = QPushButton("Hide to Tray")
+        self.header_tray_btn.setObjectName("SecondaryIconButton")
+        self.header_tray_btn.setToolTip("Hide ORBIT AI to system tray while Wake Word keeps listening")
+        layout.addWidget(self.header_tray_btn)
 
         self.header_settings_btn = QPushButton("Settings")
         self.header_settings_btn.setObjectName("SecondaryIconButton")
@@ -254,26 +280,23 @@ class MainWindow(QMainWindow):
     def _connect_signals(self) -> None:
         events = self.controller.events
 
-        # Navigation
+        # Navigation & Foreground Activation
         self.sidebar.section_selected.connect(self.navigate_to)
+        self.header_tray_btn.clicked.connect(self.hide_to_tray)
         self.header_settings_btn.clicked.connect(lambda: self.navigate_to("settings"))
         events.navigation_requested.connect(self.navigate_to)
+        events.window_activate_requested.connect(self.bring_to_foreground)
 
         # User actions -> Controller
         for cmd_bar in (self.dashboard_command, self.full_command):
             cmd_bar.command_submitted.connect(self.controller.submit_command)
-            cmd_bar.voice_requested.connect(self.controller.request_voice_input)
-            cmd_bar.cancel_recording_requested.connect(self.controller.cancel_voice_input)
-            cmd_bar.stop_speaking_requested.connect(self.controller.stop_speaking)
-            cmd_bar.cancel_ai_requested.connect(self.controller.cancel_ai_request)
-            cmd_bar.voice_mode_toggled.connect(self.controller.set_voice_mode)
+            cmd_bar.start_talking_requested.connect(self.controller.start_talking)
+            cmd_bar.stop_requested.connect(self.controller.stop_voice_and_ai)
 
         self.dashboard_conversation.clear_requested.connect(self.controller.clear_conversations)
         self.full_conversation.clear_requested.connect(self.controller.clear_conversations)
-        self.dashboard_conversation.stop_speaking_requested.connect(self.controller.stop_speaking)
-        self.full_conversation.stop_speaking_requested.connect(self.controller.stop_speaking)
-        self.dashboard_conversation.cancel_ai_requested.connect(self.controller.cancel_ai_request)
-        self.full_conversation.cancel_ai_requested.connect(self.controller.cancel_ai_request)
+        self.dashboard_conversation.new_conversation_requested.connect(self.controller.start_new_conversation)
+        self.full_conversation.new_conversation_requested.connect(self.controller.start_new_conversation)
         self.dashboard_quick_actions.action_triggered.connect(self._on_quick_action_triggered)
 
         # Settings page -> Controller, VoiceController, & AIEngine
@@ -283,6 +306,7 @@ class MainWindow(QMainWindow):
             lambda: self.controller.quick_actions.open_file_explorer(self.controller.settings.data_dir)
         )
         self.settings_page.test_voice_requested.connect(self.controller.voice_controller.test_voice)
+        self.settings_page.preview_voice_requested.connect(self.controller.voice_controller.preview_voice)
         self.settings_page.test_microphone_requested.connect(self.controller.voice_controller.test_microphone)
         self.settings_page.refresh_devices_requested.connect(self._refresh_voice_hardware_lists)
         self.settings_page.download_model_requested.connect(
@@ -292,6 +316,7 @@ class MainWindow(QMainWindow):
         self.settings_page.clear_api_key_requested.connect(self._on_clear_api_key)
         self.settings_page.test_ai_connection_requested.connect(self._on_test_ai_connection)
         self.settings_page.manage_memories_requested.connect(self._open_memory_manager)
+        self.settings_page.revoke_permissions_requested.connect(self.controller.revoke_trusted_permissions)
 
         # Controller, Voice, & AI events -> UI panels
         events.state_changed.connect(self._on_state_changed)
@@ -308,8 +333,21 @@ class MainWindow(QMainWindow):
         events.voice_status_changed.connect(self._on_voice_status_changed)
         events.voice_level_updated.connect(self.voice_visualizer.set_audio_level)
         events.voice_mode_changed.connect(self._on_voice_mode_changed)
+        events.wake_word_mode_changed.connect(self._on_wake_word_mode_changed)
         events.voice_text_ready.connect(self._on_voice_text_ready)
+        events.voice_partial_text_ready.connect(self._on_voice_partial_text_ready)
+        events.agent_status_changed.connect(self._on_agent_status_changed)
         events.startup_completed.connect(self.refresh_from_persistence)
+
+        self.execution_overlay.stop_requested.connect(self.controller.stop_agent)
+        self.execution_overlay.take_control_requested.connect(self.controller.pause_agent_for_user)
+        self.execution_overlay.resume_requested.connect(self.controller.resume_agent)
+        self.execution_overlay.redirect_requested.connect(self.controller.redirect_agent)
+        self.execution_overlay.hud_toggle_requested.connect(self._on_hud_toggle_requested)
+
+        self.floating_hud.stop_requested.connect(self.controller.stop_agent)
+        self.floating_hud.take_control_requested.connect(self.controller.pause_agent_for_user)
+        self.floating_hud.restore_main_requested.connect(self.bring_to_foreground)
 
         vc = self.controller.voice_controller
         vc.mic_test_finished.connect(self.settings_page.set_mic_test_result)
@@ -360,17 +398,68 @@ class MainWindow(QMainWindow):
         self._on_settings_updated(self.controller.settings.to_public_dict())
         self._sync_status_widgets(self.controller.state, self.controller.status_message)
 
-    def _confirm_tool_execution(self, tool_name: str, arguments: dict[str, Any]) -> bool:
-        """Prompt user before executing an approval-gated tool requested by AI."""
+    def _confirm_tool_execution(self, tool_name: str, arguments: dict[str, Any]) -> bool | str:
+        """Prompt user before executing an approval-gated tool, offering Session scopes for low-risk categories."""
+        if tool_name == "send_email":
+            recipient = str(arguments.get("recipient", "")).strip() or "(unspecified)"
+            subject = str(arguments.get("subject", "")).strip() or "(no subject)"
+            preview = str(arguments.get("body_preview", "")).strip()
+            msg = (
+                "ORBIT AI wants to SEND this email:\n\n"
+                f"Recipient: {recipient}\n"
+                f"Subject: {subject}\n"
+            )
+            if preview:
+                msg += f"Preview: {preview[:160]}\n"
+            msg += "\nConfirm sending this email? Click No to leave the draft unsent."
+            reply = QMessageBox.question(
+                self,
+                "ORBIT AI — Confirm Send Email",
+                msg,
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            return reply == QMessageBox.StandardButton.Yes
+
+        decision = self.controller.tool_registry.evaluate_permission(tool_name, arguments=arguments)
         args_summary = ", ".join(f"{k}={v!r}" for k, v in arguments.items()) if arguments else "none"
-        reply = QMessageBox.question(
-            self,
-            "ORBIT AI — Tool Permission Request",
-            f"ORBIT AI requests permission to run:\n\nTool: {tool_name}\nArguments: {args_summary}\n\nAllow this action?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        return reply == QMessageBox.StandardButton.Yes
+        if getattr(decision, "restricted", False):
+            reply = QMessageBox.question(
+                self,
+                "ORBIT AI — Confirm Sensitive Action",
+                f"ORBIT AI requests explicit confirmation for a restricted action:\n\n"
+                f"Tool: {tool_name}\nArguments: {args_summary}\n\nConfirm this action?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            return reply == QMessageBox.StandardButton.Yes
+
+        from services.permission_service import PERMISSION_CATEGORY_LABELS
+
+        cat_key = getattr(decision, "category", "") or ""
+        cat_label = PERMISSION_CATEGORY_LABELS.get(cat_key, cat_key or "Desktop Action")
+        box = QMessageBox(self)
+        box.setWindowTitle("ORBIT AI — Desktop Permission Request")
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setText(f"ORBIT AI requests permission for: {cat_label}")
+        box.setInformativeText(f"Tool: {tool_name}\nArguments: {args_summary}")
+
+        btn_once = box.addButton("Allow Once", QMessageBox.ButtonRole.AcceptRole)
+        btn_cat = box.addButton("Allow Category (Session)", QMessageBox.ButtonRole.ActionRole)
+        btn_all = box.addButton("Allow Desktop Control (Session)", QMessageBox.ButtonRole.ActionRole)
+        btn_deny = box.addButton("Deny", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(btn_once)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is btn_all:
+            return "allow_session_desktop"
+        if clicked is btn_cat:
+            return "allow_session_category"
+        if clicked is btn_once:
+            return "allow_once"
+        if clicked is btn_deny:
+            return False
+        return False
 
     def _on_save_api_key(self, provider: str, raw_key: str) -> None:
         try:
@@ -410,6 +499,11 @@ class MainWindow(QMainWindow):
             vc.list_microphones(),
             self.controller.settings.microphone_device_id,
         )
+        if hasattr(vc, "list_audio_outputs"):
+            self.settings_page.populate_audio_outputs(
+                vc.list_audio_outputs(),
+                self.controller.settings.audio_output_device_id,
+            )
         self.settings_page.populate_voices(
             vc.list_voices(),
             self.controller.settings.voice_name,
@@ -429,7 +523,9 @@ class MainWindow(QMainWindow):
             banner_phase = "listening"
         elif state == AppState.THINKING:
             banner_phase = "processing"
-        elif state == AppState.EXECUTING and self.controller.voice_controller.is_speaking:
+        elif state == AppState.EXECUTING and (
+            self.controller.voice_controller.is_speaking or self.controller.gemini_live.is_speaking
+        ):
             banner_phase = "speaking"
         else:
             banner_phase = "idle"
@@ -446,15 +542,32 @@ class MainWindow(QMainWindow):
     def _on_voice_status_changed(self, phase: str, detail: str) -> None:
         self.voice_visualizer.set_voice_phase(phase, detail)
         voice_enabled = self.controller.settings.voice_input_enabled
-        voice_mode = self.controller.voice_controller.voice_mode_enabled
-        self.dashboard_command.set_voice_phase(phase, voice_enabled, voice_mode)
-        self.full_command.set_voice_phase(phase, voice_enabled, voice_mode)
+        voice_mode = self.controller.voice_controller.voice_mode_enabled or self.controller.gemini_live.is_active
+        wake_enabled = self.controller.voice_controller.wake_word_enabled
+        self.dashboard_command.set_voice_phase(phase, voice_enabled, voice_mode, wake_enabled)
+        self.full_command.set_voice_phase(phase, voice_enabled, voice_mode, wake_enabled)
 
     def _on_voice_mode_changed(self, enabled: bool) -> None:
         phase = "listening" if self.controller.voice_controller.is_listening else "idle"
         voice_enabled = self.controller.settings.voice_input_enabled
-        self.dashboard_command.set_voice_phase(phase, voice_enabled, enabled)
-        self.full_command.set_voice_phase(phase, voice_enabled, enabled)
+        wake_enabled = self.controller.voice_controller.wake_word_enabled
+        self.dashboard_command.set_voice_phase(phase, voice_enabled, enabled, wake_enabled)
+        self.full_command.set_voice_phase(phase, voice_enabled, enabled, wake_enabled)
+
+    def _on_wake_word_mode_changed(self, enabled: bool) -> None:
+        vc = self.controller.voice_controller
+        phase = "listening" if vc.is_listening else ("wake_standby" if enabled else "idle")
+        voice_enabled = self.controller.settings.voice_input_enabled
+        self.dashboard_command.set_voice_phase(phase, voice_enabled, vc.voice_mode_enabled, enabled)
+        self.full_command.set_voice_phase(phase, voice_enabled, vc.voice_mode_enabled, enabled)
+        if not vc.is_listening and not vc.is_speaking:
+            if enabled:
+                self.voice_visualizer.set_voice_phase(
+                    "wake_standby",
+                    "Standby — Say 'Hey ORBIT' or click Start Talking",
+                )
+            else:
+                self.voice_visualizer.set_voice_phase("idle", "Say 'Hey ORBIT' or click Start Talking.")
 
     def _on_voice_text_ready(self, text: str) -> None:
         target = (
@@ -463,6 +576,18 @@ class MainWindow(QMainWindow):
             else self.dashboard_command
         )
         target.set_recognized_text(text)
+
+    def _on_voice_partial_text_ready(self, text: str) -> None:
+        clean = " ".join(str(text or "").split()).strip()
+        target = (
+            self.full_command
+            if self.stack.currentIndex() == self._section_indices.get("conversation")
+            else self.dashboard_command
+        )
+        target.set_live_transcript(clean)
+        if clean and self.controller.voice_controller.is_listening:
+            preview = clean if len(clean) <= 64 else ("..." + clean[-61:])
+            self.voice_visualizer.set_voice_phase("listening", f"Hearing: {preview}")
 
     def _on_conversation_updated(self, entry: dict[str, Any]) -> None:
         self.dashboard_conversation.append_message(entry)
@@ -487,6 +612,8 @@ class MainWindow(QMainWindow):
     def _on_conversation_cleared(self) -> None:
         self.dashboard_conversation.clear_messages()
         self.full_conversation.clear_messages()
+        self.dashboard_command.set_ai_busy(False)
+        self.full_command.set_ai_busy(False)
 
     def _on_activity_recorded(self, entry: dict[str, Any]) -> None:
         self.dashboard_activity.prepend_activity(entry)
@@ -505,14 +632,113 @@ class MainWindow(QMainWindow):
         self.settings_page.sync_from_settings(public_settings)
 
         voice_enabled = bool(public_settings.get("voice_input_enabled", True))
-        voice_mode = self.controller.voice_controller.voice_mode_enabled
-        phase = "listening" if self.controller.voice_controller.is_listening else "idle"
-        self.dashboard_command.set_voice_phase(phase, voice_enabled, voice_mode)
-        self.full_command.set_voice_phase(phase, voice_enabled, voice_mode)
+        voice_mode = self.controller.voice_controller.voice_mode_enabled or self.controller.gemini_live.is_active
+        wake_enabled = self.controller.voice_controller.wake_word_enabled
+        shortcut_seq = str(public_settings.get("stop_speaking_shortcut", "") or "").strip()
+        if shortcut_seq and hasattr(self, "_stop_speaking_shortcut"):
+            self._stop_speaking_shortcut.setKey(QKeySequence(shortcut_seq))
+        phase = "listening" if self.controller.voice_controller.is_listening else ("wake_standby" if wake_enabled else "idle")
+        self.dashboard_command.set_voice_phase(phase, voice_enabled, voice_mode, wake_enabled)
+        self.full_command.set_voice_phase(phase, voice_enabled, voice_mode, wake_enabled)
+
+    def _on_agent_status_changed(self, snapshot: dict[str, Any]) -> None:
+        self.execution_overlay.apply_snapshot(snapshot)
+        phase = str(snapshot.get("phase", "idle")).lower()
+        active = phase in {
+            "observing",
+            "detecting",
+            "grounding",
+            "thinking",
+            "executing",
+            "verifying",
+            "waiting_approval",
+            "paused_user_input",
+        }
+        self.floating_hud.apply_snapshot(snapshot)
+        if self._hud_enabled and active:
+            if not self.floating_hud.isVisible():
+                self.floating_hud.position_top_right()
+                self.floating_hud.show()
+        elif not active and self.floating_hud.isVisible():
+            self.floating_hud.hide()
+
+    def _on_hud_toggle_requested(self, enabled: bool) -> None:
+        self._hud_enabled = bool(enabled)
+        if self._hud_enabled and self.controller.desktop_agent.is_active:
+            self.floating_hud.apply_snapshot(self.controller.desktop_agent.snapshot())
+            self.floating_hud.position_top_right()
+            self.floating_hud.show()
+        else:
+            self.floating_hud.hide()
 
     def _on_system_health_updated(self, health: dict[str, Any]) -> None:
         self.dashboard_activity.update_system_health(health)
         self.full_activity.update_system_health(health)
+
+    def _setup_tray(self, logo_path: Path) -> None:
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        icon = QIcon(str(logo_path)) if logo_path.exists() else self.windowIcon()
+        if icon.isNull():
+            icon = self.style().standardIcon(self.style().StandardPixmap.SP_ComputerIcon)
+
+        tray = QSystemTrayIcon(icon, self)
+        tray.setToolTip(f"{self.controller.settings.app_name} — Always Available")
+        menu = QMenu(self)
+
+        show_action = menu.addAction("Show ORBIT AI")
+        show_action.triggered.connect(self.bring_to_foreground)
+
+        hide_action = menu.addAction("Hide to Tray")
+        hide_action.triggered.connect(self.hide_to_tray)
+
+        menu.addSeparator()
+        quit_action = menu.addAction("Quit ORBIT AI")
+        quit_action.triggered.connect(self._quit_from_tray)
+
+        tray.setContextMenu(menu)
+        tray.activated.connect(self._on_tray_activated)
+        tray.show()
+        self._tray_icon = tray
+
+    def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason in {
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        }:
+            self.bring_to_foreground()
+
+    def _quit_from_tray(self) -> None:
+        self._force_quit = True
+        self.close()
+
+    def hide_to_tray(self) -> None:
+        """Hide window to the Windows system tray while keeping offline Wake Word active."""
+        self.ai_core.set_paused(True)
+        self._health_timer.stop()
+        self.hide()
+        if self._tray_icon is not None and self._tray_icon.isVisible():
+            self._tray_icon.showMessage(
+                self.controller.settings.app_name,
+                'Running in system tray. Say "Hey ORBIT" or click the tray icon to open.',
+                QSystemTrayIcon.MessageIcon.Information,
+                2500,
+            )
+
+    def bring_to_foreground(self) -> None:
+        """Restore ORBIT AI from minimized or system tray and bring it cleanly to foreground."""
+        if not self.isVisible():
+            self.show()
+        self.setWindowState(
+            (self.windowState() & ~Qt.WindowState.WindowMinimized) | Qt.WindowState.WindowActive
+        )
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        self.ai_core.set_paused(False)
+        if not self._health_timer.isActive():
+            self._health_timer.start()
+        activate_window_hwnd(int(self.winId()))
 
     def changeEvent(self, event: QEvent) -> None:  # noqa: N802
         """Pause background animations and telemetry polling while window is minimized."""
@@ -527,10 +753,24 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
         """Ensure animation timers, voice workers, and controller shut down cleanly."""
+        if (
+            not self._force_quit
+            and self.controller.settings.minimize_to_tray
+            and self._tray_icon is not None
+            and self._tray_icon.isVisible()
+        ):
+            event.ignore()
+            self.hide_to_tray()
+            return
+
+        if self._tray_icon is not None:
+            self._tray_icon.hide()
         self._health_timer.stop()
         if self._page_transition is not None:
             self._page_transition.stop()
         self.ai_core.shutdown()
         self.voice_visualizer.shutdown()
+        if hasattr(self, "floating_hud") and self.floating_hud is not None:
+            self.floating_hud.close()
         self.controller.shutdown()
         super().closeEvent(event)

@@ -17,7 +17,7 @@ from services.logging_service import (
     install_exception_hook,
     shutdown_logging,
 )
-from services.security_service import SingleInstanceGuard
+from services.security_service import SingleInstanceGuard, find_and_activate_orbit_window
 from ui.main_window import MainWindow
 
 
@@ -57,7 +57,8 @@ def create_application(
     )
     install_exception_hook(on_unhandled=controller.report_unhandled_error)
 
-    assets_dir = Path(__file__).resolve().parent / "assets"
+    base_dir = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    assets_dir = base_dir / "assets"
     window = MainWindow(controller=controller, assets_dir=assets_dir)
 
     app.aboutToQuit.connect(controller.shutdown)
@@ -70,11 +71,14 @@ def create_application(
 def main() -> int:
     """Launch ORBIT AI as a visible Windows desktop application."""
     guard: SingleInstanceGuard | None = None
+    startup_launch = "--startup" in sys.argv
     try:
         app, window, _controller, guard = create_application()
     except RuntimeError as exc:
-        qt_app = QApplication.instance() or QApplication(sys.argv)
-        QMessageBox.information(None, "ORBIT AI", str(exc))
+        raised_existing = find_and_activate_orbit_window()
+        if not startup_launch and not raised_existing:
+            qt_app = QApplication.instance() or QApplication(sys.argv)
+            QMessageBox.information(None, "ORBIT AI", str(exc))
         shutdown_logging()
         return 0
     except Exception as exc:
@@ -83,13 +87,21 @@ def main() -> int:
         shutdown_logging()
         return 1
 
+    # Retain strong references on QApplication so Python GC never collects core objects during exec().
+    setattr(app, "_orbit_references", (window, _controller, guard))
     window.show()
     window.raise_()
     window.activateWindow()
 
+    logger = get_logger("main")
+    logger.info("ORBIT AI window shown; entering Qt event loop.")
     try:
-        return app.exec()
+        exit_code = app.exec()
+        logger.info("ORBIT AI Qt event loop exited cleanly (code=%s).", exit_code)
+        return exit_code
     finally:
+        if hasattr(app, "_orbit_references"):
+            delattr(app, "_orbit_references")
         if guard is not None:
             guard.release()
         shutdown_logging()

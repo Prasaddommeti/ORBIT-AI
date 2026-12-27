@@ -529,3 +529,56 @@ def test_windows_credential_store_roundtrip() -> None:
     finally:
         store.delete_secret(ref)
     assert store.get_secret(ref) is None
+
+
+def test_auto_mode_openai_failure_falls_back_to_ollama(
+    qapp: QApplication,
+    isolated_settings: AppSettings,
+    tmp_path: Path,
+) -> None:
+    isolated_settings.ai_provider.provider_name = "unconfigured"
+    isolated_settings.ai_provider.ollama_fallback_enabled = True
+    isolated_settings.voice_output_enabled = False
+
+    db = DatabaseManager(isolated_settings.db_path)
+    mem = MemoryManager(db)
+    ctx = ContextManager(isolated_settings, db, mem)
+    reg = ToolRegistry(QuickActionsService(screenshots_dir=tmp_path / "shots"), mem)
+
+    gemini_unconfigured = _ScriptedProvider("gemini")
+    gemini_unconfigured.is_configured = lambda: False  # type: ignore[method-assign]
+    openai_failing = _ScriptedProvider("openai", error=AINetworkError("OpenAI offline"))
+    openai_failing.is_configured = lambda: True  # type: ignore[method-assign]
+    ollama_ok = _ScriptedProvider(
+        "ollama",
+        chunks=[AIResponseChunk("Auto fallback to local Ollama ok.", done=True)],
+        models=["llama3.2"],
+    )
+
+    engine = AIEngine(
+        settings=isolated_settings,
+        context_manager=ctx,
+        tool_registry=reg,
+        credential_store=_MemoryCredentialStore(),
+        gemini_provider=gemini_unconfigured,  # type: ignore[arg-type]
+        openai_provider=openai_failing,  # type: ignore[arg-type]
+        ollama_provider=ollama_ok,  # type: ignore[arg-type]
+    )
+    ctrl = AppController(
+        settings=isolated_settings,
+        db_manager=db,
+        event_manager=EventManager(),
+        ai_engine=engine,
+    )
+    ctrl.initialize()
+    try:
+        finished: list[str] = []
+        ctrl.events.ai_stream_finished.connect(lambda _id, text: finished.append(text))
+        assert ctrl.submit_command("Test auto fallback") is True
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and not finished:
+            qapp.processEvents()
+            time.sleep(0.01)
+        assert finished == ["Auto fallback to local Ollama ok."]
+    finally:
+        ctrl.shutdown()

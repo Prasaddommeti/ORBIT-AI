@@ -74,11 +74,20 @@ def test_navigation_command_bar_and_conversation_clear(
             seen_indices.add(window.stack.currentIndex())
         assert len(seen_indices) == 5
 
-        # Verify command bar placeholder, clear button, and Part 3 voice controls
+        # Verify command bar placeholder, clear button, and simplified 2-button voice controls
         cmd = window.dashboard_command
         assert cmd.input_field.placeholderText() == "Ask ORBIT anything or give a desktop command..."
-        assert cmd.mic_button.text() == "Start Listening"
-        assert cmd.voice_mode_button.isCheckable() is True
+        assert cmd.start_talking_button.text() == "Start Talking"
+        assert cmd.stop_button.text() == "Stop"
+        for removed_attr in (
+            "mic_button",
+            "cancel_recording_button",
+            "voice_mode_button",
+            "wake_word_button",
+            "stop_speaking_button",
+            "cancel_ai_button",
+        ):
+            assert not hasattr(cmd, removed_attr)
         cmd.input_field.setText("Temporary draft")
         cmd.clear_button.click()
         assert cmd.input_field.text() == ""

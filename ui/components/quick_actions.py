@@ -6,6 +6,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QFrame, QGridLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 QUICK_ACTIONS = [
+    ("open_chrome", "Open Chrome", "Launch Google Chrome explicitly"),
     ("open_browser", "Open Browser", "Open default Windows web browser"),
     ("open_explorer", "Open File Explorer", "Open Windows File Explorer"),
     ("open_vscode", "Open VS Code", "Launch Visual Studio Code"),
