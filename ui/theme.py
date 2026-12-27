@@ -412,7 +412,7 @@ def build_stylesheet(theme_name: str = "orbit_obsidian") -> str:
         border-radius: 4px;
     }}
 
-    QTextEdit#ConversationFeed, QListWidget#ActivityList {{
+    QTextEdit#ConversationFeed, QTextBrowser, QListWidget#ActivityList {{
         background-color: {p["bg_primary"]};
         color: {p["text_main"]};
         border: 1px solid {p["border"]};
@@ -440,5 +440,62 @@ def build_stylesheet(theme_name: str = "orbit_obsidian") -> str:
 
     QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
         height: 0px;
+    }}
+
+    QSlider::groove:horizontal {{
+        background: {p["bg_primary"]};
+        border: 1px solid {p["border"]};
+        height: 6px;
+        border-radius: 3px;
+    }}
+
+    QSlider::sub-page:horizontal {{
+        background: qlineargradient(
+            x1:0, y1:0, x2:1, y2:0,
+            stop:0 {p["primary_blue"]}, stop:1 {p["cyan"]}
+        );
+        border-radius: 3px;
+    }}
+
+    QSlider::handle:horizontal {{
+        background: {p["text_main"]};
+        border: 2px solid {p["cyan"]};
+        width: 14px;
+        height: 14px;
+        margin: -5px 0;
+        border-radius: 8px;
+    }}
+
+    QSlider::handle:horizontal:hover {{
+        background: {p["cyan"]};
+    }}
+
+    QListWidget#SettingsCategoryList {{
+        background-color: {p["bg_secondary"]};
+        border: 1px solid {p["border"]};
+        border-radius: 12px;
+        padding: 6px;
+        outline: none;
+    }}
+
+    QListWidget#SettingsCategoryList::item {{
+        color: {p["text_secondary"]};
+        padding: 9px 12px;
+        border-radius: 8px;
+        margin: 2px 0;
+        font-size: 13px;
+        font-weight: 500;
+    }}
+
+    QListWidget#SettingsCategoryList::item:hover {{
+        background-color: {p["bg_elevated"]};
+        color: {p["text_main"]};
+    }}
+
+    QListWidget#SettingsCategoryList::item:selected {{
+        background-color: {p["nav_checked_bg"]};
+        color: {p["cyan"]};
+        border: 1px solid {p["primary_blue"]};
+        font-weight: 600;
     }}
     """

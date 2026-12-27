@@ -1,11 +1,12 @@
-"""Functional Settings view for ORBIT AI including Voice Settings (Part 3)."""
+"""Organized 9-category Settings view for ORBIT AI (v0.5.0 UX upgrade)."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -13,16 +14,22 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSlider,
     QSpinBox,
+    QStackedWidget,
+    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
 
 from config.settings import (
+    APP_NAME,
+    APP_TAGLINE,
     APP_VERSION,
     AVAILABLE_GEMINI_LIVE_MODELS,
     AVAILABLE_GEMINI_LIVE_VOICES,
@@ -30,11 +37,35 @@ from config.settings import (
 from services.audio_manager import AudioDeviceInfo, MicrophoneTestResult
 from services.gemini_provider import RECOMMENDED_GEMINI_MODELS
 from services.text_to_speech import AudioOutputDeviceInfo, VoiceInfo
-from ui.theme import PALETTE, THEMES
+from services.update_service import UpdateCheckResult
+from ui.theme import BRAND_BLACK, BRAND_GOLD, BRAND_PURPLE, BRAND_WHITE, PALETTE, THEMES
+
+GEMINI_API_KEY_URL = "https://aistudio.google.com/app/apikey"
+RELEASES_PAGE_URL = "https://github.com/Prasaddommeti/ORBIT-AI/releases"
+
+SETTINGS_CATEGORIES = (
+    ("general", "General"),
+    ("ai", "AI Providers"),
+    ("voice", "Voice and Speech"),
+    ("appearance", "Appearance"),
+    ("automation", "Desktop Automation"),
+    ("privacy", "Privacy and Security"),
+    ("startup", "Startup"),
+    ("updates", "Updates"),
+    ("about", "About ORBIT AI"),
+)
+
+
+def _wrap_scroll(content: QWidget) -> QScrollArea:
+    content.setObjectName("RootCentral")
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setWidget(content)
+    return scroll
 
 
 class SettingsPageWidget(QWidget):
-    """Interactive settings page persisting non-sensitive interface & voice preferences."""
+    """Interactive categorized settings page preserving all existing signals and controls."""
 
     settings_changed = Signal(dict)
     clear_history_requested = Signal()
@@ -49,333 +80,179 @@ class SettingsPageWidget(QWidget):
     test_ai_connection_requested = Signal()
     manage_memories_requested = Signal()
     revoke_permissions_requested = Signal()
+    reopen_onboarding_requested = Signal()
+    restore_defaults_requested = Signal()
+    check_updates_requested = Signal()
+    download_update_requested = Signal()
+    open_about_requested = Signal()
 
     def __init__(self, public_settings: dict[str, Any], parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._loading = False
+        self._saved_badge_timer = QTimer(self)
+        self._saved_badge_timer.setSingleShot(True)
+        self._saved_badge_timer.setInterval(2000)
+        self._saved_badge_timer.timeout.connect(lambda: self.saved_status_badge.setVisible(False))
+        self._latest_update: UpdateCheckResult | None = None
         self._build_ui(public_settings)
 
     def _build_ui(self, public_settings: dict[str, Any]) -> None:
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setContentsMargins(18, 16, 18, 16)
+        outer.setSpacing(12)
 
-        scroll = QScrollArea(self)
-        scroll.setWidgetResizable(True)
-        outer.addWidget(scroll)
+        # Header row with live Saved badge
+        header_row = QHBoxLayout()
+        title = QLabel("SETTINGS")
+        title.setObjectName("SectionHeader")
+        subtitle = QLabel("Changes save automatically to local storage. Credentials stay in Windows Credential Manager.")
+        subtitle.setObjectName("SecondaryText")
+        title_col = QVBoxLayout()
+        title_col.setSpacing(2)
+        title_col.addWidget(title)
+        title_col.addWidget(subtitle)
+        header_row.addLayout(title_col, stretch=1)
 
-        container = QWidget()
-        layout = QVBoxLayout(container)
-        layout.setContentsMargins(20, 20, 20, 20)
+        self.saved_status_badge = QLabel("Saved")
+        self.saved_status_badge.setStyleSheet(
+            f"color: {BRAND_GOLD}; font-size: 11px; font-weight: 700; "
+            f"background-color: {PALETTE['badge_bg']}; border: 1px solid {BRAND_GOLD}; "
+            "border-radius: 10px; padding: 3px 12px;"
+        )
+        self.saved_status_badge.setVisible(False)
+        header_row.addWidget(self.saved_status_badge)
+        outer.addLayout(header_row)
+
+        # Split layout: left category menu + right stacked pages
+        body = QHBoxLayout()
+        body.setSpacing(14)
+
+        self.category_list = QListWidget(self)
+        self.category_list.setObjectName("SettingsCategoryList")
+        self.category_list.setFixedWidth(205)
+        for _key, label in SETTINGS_CATEGORIES:
+            self.category_list.addItem(label)
+        self.category_list.currentRowChanged.connect(self._on_category_changed)
+        body.addWidget(self.category_list)
+
+        self.category_stack = QStackedWidget(self)
+        self._category_indices: dict[str, int] = {}
+
+        builders = {
+            "general": self._build_general_tab(public_settings),
+            "ai": self._build_ai_tab(),
+            "voice": self._build_voice_tab(),
+            "appearance": self._build_appearance_tab(),
+            "automation": self._build_automation_tab(),
+            "privacy": self._build_privacy_tab(public_settings),
+            "startup": self._build_startup_tab(),
+            "updates": self._build_updates_tab(public_settings),
+            "about": self._build_about_tab(public_settings),
+        }
+        for key, _label in SETTINGS_CATEGORIES:
+            idx = self.category_stack.addWidget(_wrap_scroll(builders[key]))
+            self._category_indices[key] = idx
+
+        body.addWidget(self.category_stack, stretch=1)
+        outer.addLayout(body, stretch=1)
+
+        self.category_list.setCurrentRow(0)
+        self.sync_from_settings(public_settings)
+
+    def select_category(self, category_key: str) -> None:
+        """Programmatically jump to a named Settings category."""
+        idx = self._category_indices.get(category_key)
+        if idx is not None:
+            self.category_list.setCurrentRow(idx)
+
+    def _on_category_changed(self, row: int) -> None:
+        if 0 <= row < self.category_stack.count():
+            self.category_stack.setCurrentIndex(row)
+
+    def _make_card(self, heading_text: str) -> tuple[QFrame, QVBoxLayout]:
+        card = QFrame()
+        card.setObjectName("PanelCard")
+        c_layout = QVBoxLayout(card)
+        c_layout.setContentsMargins(16, 14, 16, 14)
+        c_layout.setSpacing(11)
+        heading = QLabel(heading_text)
+        heading.setObjectName("SectionHeader")
+        c_layout.addWidget(heading)
+        return card, c_layout
+
+    def _build_general_tab(self, public_settings: dict[str, Any]) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(4, 2, 10, 12)
         layout.setSpacing(14)
 
-        title = QLabel("APPLICATION SETTINGS & VOICE PREFERENCES")
-        title.setObjectName("SectionHeader")
-        layout.addWidget(title)
-
-        # 1. Interface Preferences Card
-        pref_card = QFrame()
-        pref_card.setObjectName("PanelCard")
-        pref_layout = QVBoxLayout(pref_card)
-        pref_layout.setContentsMargins(16, 14, 16, 14)
-        pref_layout.setSpacing(12)
-
-        pref_heading = QLabel("GENERAL & INTERFACE")
-        pref_heading.setObjectName("SectionHeader")
-        pref_layout.addWidget(pref_heading)
-
-        theme_row = QHBoxLayout()
-        theme_label = QLabel("Interface Theme")
-        theme_label.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600;")
-        self.theme_combo = QComboBox()
-        for key, theme_data in THEMES.items():
-            self.theme_combo.addItem(theme_data["label"], userData=key)
-        self.theme_combo.currentIndexChanged.connect(self._on_theme_changed)
-        theme_row.addWidget(theme_label)
-        theme_row.addStretch(1)
-        theme_row.addWidget(self.theme_combo)
-        pref_layout.addLayout(theme_row)
-
-        self.startup_checkbox = QCheckBox("Launch ORBIT AI automatically when Windows starts")
-        self.startup_checkbox.toggled.connect(
-            lambda checked: self._emit_update({"launch_on_startup": checked})
+        card, c_layout = self._make_card("GENERAL & ONBOARDING")
+        self.version_label = self._add_info_row(
+            c_layout,
+            "Application Version",
+            f"{public_settings['app_name']} v{public_settings['version']}",
         )
-        pref_layout.addWidget(self.startup_checkbox)
-
-        self.tray_checkbox = QCheckBox("Minimize to System Tray on close (keeps Wake Word listening)")
-        self.tray_checkbox.toggled.connect(
-            lambda checked: self._emit_update({"minimize_to_tray": checked})
+        self.data_dir_label = self._add_info_row(
+            c_layout,
+            "Data Storage Location",
+            str(public_settings["data_dir"]),
         )
-        pref_layout.addWidget(self.tray_checkbox)
-
-        self.sound_checkbox = QCheckBox("Enable subtle UI sound effects")
-        self.sound_checkbox.toggled.connect(
-            lambda checked: self._emit_update({"sound_effects_enabled": checked})
+        desc = QLabel(
+            "Need a quick walkthrough of voice controls, Gemini API setup, or privacy basics? "
+            "Reopen the welcome guide anytime."
         )
-        pref_layout.addWidget(self.sound_checkbox)
+        desc.setObjectName("SecondaryText")
+        desc.setWordWrap(True)
+        c_layout.addWidget(desc)
 
-        self.animations_checkbox = QCheckBox("Enable AI Core && interface animations")
-        self.animations_checkbox.toggled.connect(
-            lambda checked: self._emit_update({"animations_enabled": checked})
+        btn_row = QHBoxLayout()
+        self.reopen_onboarding_btn = QPushButton("Reopen Welcome Guide")
+        self.reopen_onboarding_btn.setObjectName("PrimaryButton")
+        self.reopen_onboarding_btn.clicked.connect(self.reopen_onboarding_requested.emit)
+
+        self.open_data_btn = QPushButton("Open Data Folder")
+        self.open_data_btn.setObjectName("SecondaryIconButton")
+        self.open_data_btn.clicked.connect(self.open_data_folder_requested.emit)
+
+        btn_row.addWidget(self.reopen_onboarding_btn)
+        btn_row.addWidget(self.open_data_btn)
+        btn_row.addStretch(1)
+        c_layout.addLayout(btn_row)
+        layout.addWidget(card)
+
+        reset_card, r_layout = self._make_card("RESTORE DEFAULTS")
+        r_desc = QLabel(
+            "Restore all interface, voice, startup, and AI preferences to factory defaults. "
+            "Your saved API keys in Windows Credential Manager, conversations, and memories are preserved."
         )
-        pref_layout.addWidget(self.animations_checkbox)
+        r_desc.setObjectName("SecondaryText")
+        r_desc.setWordWrap(True)
+        r_layout.addWidget(r_desc)
 
-        layout.addWidget(pref_card)
+        self.restore_defaults_btn = QPushButton("Restore Default Settings")
+        self.restore_defaults_btn.setObjectName("DangerOutlineButton")
+        self.restore_defaults_btn.clicked.connect(self._confirm_restore_defaults)
+        r_layout.addWidget(self.restore_defaults_btn, alignment=Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(reset_card)
 
-        # 2. Voice Settings Card (Part 3)
-        voice_card = QFrame()
-        voice_card.setObjectName("PanelCard")
-        voice_layout = QVBoxLayout(voice_card)
-        voice_layout.setContentsMargins(16, 14, 16, 14)
-        voice_layout.setSpacing(12)
+        layout.addStretch(1)
+        return page
 
-        voice_heading = QLabel("VOICE SETTINGS")
-        voice_heading.setObjectName("SectionHeader")
-        voice_layout.addWidget(voice_heading)
+    def _build_ai_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(4, 2, 10, 12)
+        layout.setSpacing(14)
 
-        self.voice_input_checkbox = QCheckBox("Enable Voice Input (Microphone Speech-to-Text)")
-        self.voice_input_checkbox.toggled.connect(
-            lambda checked: self._emit_update({"voice_input_enabled": checked})
+        ai_card, ai_layout = self._make_card("AI PROVIDERS & OFFLINE MODE")
+
+        self.offline_mode_checkbox = QCheckBox(
+            "Offline Mode Only (disable cloud Gemini Live requests and run local features without an API key)"
         )
-        voice_layout.addWidget(self.voice_input_checkbox)
-
-        self.voice_output_checkbox = QCheckBox("Enable Voice Responses (Text-to-Speech)")
-        self.voice_output_checkbox.toggled.connect(
-            lambda checked: self._emit_update({"voice_output_enabled": checked})
+        self.offline_mode_checkbox.toggled.connect(
+            lambda checked: self._emit_update({"offline_mode_only": checked})
         )
-        voice_layout.addWidget(self.voice_output_checkbox)
-
-        self.wake_word_checkbox = QCheckBox('Enable Offline "Hey ORBIT" Wake Word Standby')
-        self.wake_word_checkbox.toggled.connect(
-            lambda checked: self._emit_update({"wake_word_enabled": checked})
-        )
-        voice_layout.addWidget(self.wake_word_checkbox)
-
-        # Real-Time Voice Conversation Engine (Phase 5) + Classic Fallback Switch
-        ve_row = QHBoxLayout()
-        ve_label = QLabel("Voice Conversation Engine")
-        ve_label.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600;")
-        self.voice_engine_combo = QComboBox()
-        self.voice_engine_combo.addItem("Gemini Live (Real-Time Native Audio)", userData="gemini_live")
-        self.voice_engine_combo.addItem("Classic Pipeline (Offline Vosk + TTS)", userData="classic_pipeline")
-        self.voice_engine_combo.currentIndexChanged.connect(self._on_voice_engine_changed)
-        ve_row.addWidget(ve_label)
-        ve_row.addStretch(1)
-        ve_row.addWidget(self.voice_engine_combo)
-        voice_layout.addLayout(ve_row)
-
-        live_row = QHBoxLayout()
-        live_mod_lbl = QLabel("Gemini Live Model / Voice")
-        live_mod_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600;")
-        self.live_model_combo = QComboBox()
-        for mod in AVAILABLE_GEMINI_LIVE_MODELS:
-            self.live_model_combo.addItem(mod, userData=mod)
-        self.live_model_combo.currentIndexChanged.connect(self._on_live_model_changed)
-        self.live_voice_combo = QComboBox()
-        for lv in AVAILABLE_GEMINI_LIVE_VOICES:
-            self.live_voice_combo.addItem(lv, userData=lv)
-        self.live_voice_combo.currentIndexChanged.connect(self._on_live_voice_changed)
-        live_row.addWidget(live_mod_lbl)
-        live_row.addStretch(1)
-        live_row.addWidget(self.live_model_combo)
-        live_row.addWidget(self.live_voice_combo)
-        voice_layout.addLayout(live_row)
-
-        live_cost_note = QLabel(
-            "Gemini Live API streams 16 kHz mic input and 24 kHz native speech directly via WebSocket. "
-            "Free tier has strict rate/session limits; paid tier bills audio tokens (~$0.005/min input, ~$0.018/min output). "
-            "Switch to Classic Pipeline anytime for offline speech."
-        )
-        live_cost_note.setObjectName("SecondaryText")
-        live_cost_note.setWordWrap(True)
-        voice_layout.addWidget(live_cost_note)
-
-        # STT Provider & Offline Model Status
-        stt_row = QHBoxLayout()
-        stt_label = QLabel("Speech Recognition Engine")
-        stt_label.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600;")
-        self.stt_provider_combo = QComboBox()
-        self.stt_provider_combo.addItem("Offline (Vosk)", userData="offline_vosk")
-        self.stt_provider_combo.addItem("Online (Google Speech)", userData="online_google")
-        self.stt_provider_combo.currentIndexChanged.connect(self._on_stt_provider_changed)
-        stt_row.addWidget(stt_label)
-        stt_row.addStretch(1)
-        stt_row.addWidget(self.stt_provider_combo)
-        voice_layout.addLayout(stt_row)
-
-        model_row = QHBoxLayout()
-        self.offline_model_status = QLabel("Offline Vosk Model: Checking...")
-        self.offline_model_status.setObjectName("SecondaryText")
-        self.download_model_btn = QPushButton("Download Offline Model (~40 MB)")
-        self.download_model_btn.setObjectName("SecondaryIconButton")
-        self.download_model_btn.clicked.connect(self.download_model_requested.emit)
-        model_row.addWidget(self.offline_model_status, stretch=1)
-        model_row.addWidget(self.download_model_btn)
-        voice_layout.addLayout(model_row)
-
-        # Microphone selection
-        mic_row = QHBoxLayout()
-        mic_label = QLabel("Microphone Device")
-        mic_label.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600;")
-        self.mic_combo = QComboBox()
-        self.mic_combo.currentIndexChanged.connect(self._on_mic_changed)
-        self.refresh_devices_btn = QPushButton("Refresh")
-        self.refresh_devices_btn.setObjectName("SecondaryIconButton")
-        self.refresh_devices_btn.clicked.connect(self.refresh_devices_requested.emit)
-        mic_row.addWidget(mic_label)
-        mic_row.addStretch(1)
-        mic_row.addWidget(self.mic_combo)
-        mic_row.addWidget(self.refresh_devices_btn)
-        voice_layout.addLayout(mic_row)
-
-        # Speaker / Audio Output selection
-        out_row = QHBoxLayout()
-        out_label = QLabel("Speaker / Output Device")
-        out_label.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600;")
-        self.audio_output_combo = QComboBox()
-        self.audio_output_combo.currentIndexChanged.connect(self._on_audio_output_changed)
-        out_row.addWidget(out_label)
-        out_row.addStretch(1)
-        out_row.addWidget(self.audio_output_combo)
-        voice_layout.addLayout(out_row)
-
-        # Microphone Sensitivity slider (0.5x to 1.5x -> 50..150)
-        sens_row = QHBoxLayout()
-        sens_lbl = QLabel("Mic Sensitivity")
-        sens_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600; min-width: 140px;")
-        self.mic_sensitivity_slider = QSlider(Qt.Orientation.Horizontal)
-        self.mic_sensitivity_slider.setRange(50, 150)
-        self.mic_sensitivity_slider.setSingleStep(5)
-        self.mic_sens_value_label = QLabel("1.00x")
-        self.mic_sens_value_label.setStyleSheet(f"color: {PALETTE['cyan']}; font-weight: 600; min-width: 48px;")
-        self.mic_sensitivity_slider.valueChanged.connect(self._on_mic_sens_preview)
-        self.mic_sensitivity_slider.sliderReleased.connect(self._commit_mic_sens)
-        sens_row.addWidget(sens_lbl)
-        sens_row.addWidget(self.mic_sensitivity_slider, stretch=1)
-        sens_row.addWidget(self.mic_sens_value_label)
-        voice_layout.addLayout(sens_row)
-
-        # Playback Tail Delay slider (150-1500 ms -> default 400 ms echo guard)
-        tail_row = QHBoxLayout()
-        tail_lbl = QLabel("Playback Tail Delay")
-        tail_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600; min-width: 140px;")
-        self.tail_delay_slider = QSlider(Qt.Orientation.Horizontal)
-        self.tail_delay_slider.setRange(150, 1500)
-        self.tail_delay_slider.setSingleStep(50)
-        self.tail_delay_value_label = QLabel("400 ms")
-        self.tail_delay_value_label.setStyleSheet(f"color: {PALETTE['cyan']}; font-weight: 600; min-width: 56px;")
-        self.tail_delay_slider.valueChanged.connect(self._on_tail_delay_preview)
-        self.tail_delay_slider.sliderReleased.connect(self._commit_tail_delay)
-        tail_row.addWidget(tail_lbl)
-        tail_row.addWidget(self.tail_delay_slider, stretch=1)
-        tail_row.addWidget(self.tail_delay_value_label)
-        voice_layout.addLayout(tail_row)
-
-        # Optional headphone-only voice interruption toggle + configurable Stop Speaking shortcut
-        barge_row = QHBoxLayout()
-        self.voice_barge_in_check = QCheckBox("Allow Voice Interruption (Headphones Only)")
-        self.voice_barge_in_check.setToolTip(
-            "Off by default to prevent laptop/desktop speakers from self-interrupting ORBIT."
-        )
-        self.voice_barge_in_check.toggled.connect(
-            lambda checked: self._emit_if_ready("voice_barge_in_enabled", bool(checked))
-        )
-        shortcut_lbl = QLabel("Interrupt Shortcut")
-        shortcut_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600;")
-        self.stop_shortcut_combo = QComboBox()
-        for seq in ("Ctrl+Shift+X", "Ctrl+Shift+S", "F9", "Alt+S"):
-            self.stop_shortcut_combo.addItem(seq, userData=seq)
-        self.stop_shortcut_combo.currentIndexChanged.connect(self._on_stop_shortcut_changed)
-        barge_row.addWidget(self.voice_barge_in_check)
-        barge_row.addStretch(1)
-        barge_row.addWidget(shortcut_lbl)
-        barge_row.addWidget(self.stop_shortcut_combo)
-        voice_layout.addLayout(barge_row)
-
-        # TTS Voice selection + instant Preview for every voice
-        tts_row = QHBoxLayout()
-        tts_label = QLabel("ORBIT Voice")
-        tts_label.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600;")
-        self.voice_combo = QComboBox()
-        self.voice_combo.currentIndexChanged.connect(self._on_voice_changed)
-        self.preview_voice_btn = QPushButton("Preview Voice")
-        self.preview_voice_btn.setObjectName("SecondaryIconButton")
-        self.preview_voice_btn.clicked.connect(self._on_preview_voice_clicked)
-        tts_row.addWidget(tts_label)
-        tts_row.addStretch(1)
-        tts_row.addWidget(self.voice_combo)
-        tts_row.addWidget(self.preview_voice_btn)
-        voice_layout.addLayout(tts_row)
-
-        tts_note = QLabel(
-            "Online Neural voices use free Edge Read Aloud synthesis ($0, no API key required) "
-            "and fall back automatically to local offline Windows voices when disconnected."
-        )
-        tts_note.setObjectName("SecondaryText")
-        tts_note.setWordWrap(True)
-        voice_layout.addWidget(tts_note)
-
-        # Speech Speed slider (0.5x to 2.0x -> 50..200)
-        speed_row = QHBoxLayout()
-        speed_lbl = QLabel("Speech Speed")
-        speed_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600; min-width: 140px;")
-        self.speed_slider = QSlider(Qt.Orientation.Horizontal)
-        self.speed_slider.setRange(50, 200)
-        self.speed_slider.setSingleStep(5)
-        self.speed_value_label = QLabel("0.93x")
-        self.speed_value_label.setStyleSheet(f"color: {PALETTE['cyan']}; font-weight: 600; min-width: 48px;")
-        self.speed_slider.valueChanged.connect(self._on_speed_preview)
-        self.speed_slider.sliderReleased.connect(self._commit_speed)
-        speed_row.addWidget(speed_lbl)
-        speed_row.addWidget(self.speed_slider, stretch=1)
-        speed_row.addWidget(self.speed_value_label)
-        voice_layout.addLayout(speed_row)
-
-        # Speech Volume slider (0% to 100%)
-        vol_row = QHBoxLayout()
-        vol_lbl = QLabel("Speech Volume")
-        vol_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600; min-width: 140px;")
-        self.volume_slider = QSlider(Qt.Orientation.Horizontal)
-        self.volume_slider.setRange(0, 100)
-        self.volume_value_label = QLabel("85%")
-        self.volume_value_label.setStyleSheet(f"color: {PALETTE['cyan']}; font-weight: 600; min-width: 48px;")
-        self.volume_slider.valueChanged.connect(self._on_volume_preview)
-        self.volume_slider.sliderReleased.connect(self._commit_volume)
-        vol_row.addWidget(vol_lbl)
-        vol_row.addWidget(self.volume_slider, stretch=1)
-        vol_row.addWidget(self.volume_value_label)
-        voice_layout.addLayout(vol_row)
-
-        # Test Voice & Test Microphone buttons
-        test_row = QHBoxLayout()
-        self.test_mic_btn = QPushButton("Test Microphone")
-        self.test_mic_btn.setObjectName("SecondaryIconButton")
-        self.test_mic_btn.clicked.connect(self._on_test_mic_clicked)
-
-        self.test_voice_btn = QPushButton("Test Voice")
-        self.test_voice_btn.setObjectName("PrimaryButton")
-        self.test_voice_btn.clicked.connect(self.test_voice_requested.emit)
-
-        self.voice_test_status = QLabel("Ready for hardware test.")
-        self.voice_test_status.setObjectName("SecondaryText")
-        self.voice_test_status.setWordWrap(True)
-
-        test_row.addWidget(self.test_mic_btn)
-        test_row.addWidget(self.test_voice_btn)
-        test_row.addWidget(self.voice_test_status, stretch=1)
-        voice_layout.addLayout(test_row)
-
-        layout.addWidget(voice_card)
-
-        # 3. AI Configuration & Memory Card (Part 4)
-        ai_card = QFrame()
-        ai_card.setObjectName("PanelCard")
-        ai_layout = QVBoxLayout(ai_card)
-        ai_layout.setContentsMargins(16, 14, 16, 14)
-        ai_layout.setSpacing(11)
-
-        ai_heading = QLabel("AI CONFIGURATION & MEMORY")
-        ai_heading.setObjectName("SectionHeader")
-        ai_layout.addWidget(ai_heading)
+        ai_layout.addWidget(self.offline_mode_checkbox)
 
         provider_row = QHBoxLayout()
         provider_lbl = QLabel("AI Provider")
@@ -409,6 +286,15 @@ class SettingsPageWidget(QWidget):
         self.gemini_key_edit = QLineEdit()
         self.gemini_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.gemini_key_edit.setPlaceholderText("Enter Google Gemini API key (Windows Credential Manager)")
+        self.gemini_show_btn = QPushButton("Show")
+        self.gemini_show_btn.setObjectName("SecondaryIconButton")
+        self.gemini_show_btn.setCheckable(True)
+        self.gemini_show_btn.toggled.connect(
+            lambda shown: (
+                self.gemini_key_edit.setEchoMode(QLineEdit.EchoMode.Normal if shown else QLineEdit.EchoMode.Password),
+                self.gemini_show_btn.setText("Hide" if shown else "Show"),
+            )
+        )
         self.save_gemini_key_btn = QPushButton("Save Key")
         self.save_gemini_key_btn.setObjectName("PrimaryButton")
         self.save_gemini_key_btn.clicked.connect(self._on_save_gemini_key)
@@ -417,6 +303,7 @@ class SettingsPageWidget(QWidget):
         self.clear_gemini_key_btn.clicked.connect(self._on_clear_gemini_key)
         gemini_key_row.addWidget(gemini_key_lbl)
         gemini_key_row.addWidget(self.gemini_key_edit, stretch=1)
+        gemini_key_row.addWidget(self.gemini_show_btn)
         gemini_key_row.addWidget(self.save_gemini_key_btn)
         gemini_key_row.addWidget(self.clear_gemini_key_btn)
         ai_layout.addLayout(gemini_key_row)
@@ -426,9 +313,10 @@ class SettingsPageWidget(QWidget):
         ai_layout.addWidget(self.gemini_key_status_label)
 
         self.gemini_key_help_label = QLabel(
-            'Get your own free Gemini API key at '
-            '<a href="https://aistudio.google.com/apikey" style="color: #00D9FF;">https://aistudio.google.com/apikey</a> '
-            '— stored locally per Windows user in Windows Credential Manager (never shared or bundled).'
+            f'Get your own Gemini API key at '
+            f'<a href="{GEMINI_API_KEY_URL}" style="color: {PALETTE["cyan"]};">{GEMINI_API_KEY_URL}</a> '
+            '— stored locally per Windows user in Windows Credential Manager (never shared or bundled). '
+            'Cloud API calls may incur provider usage charges.'
         )
         self.gemini_key_help_label.setObjectName("SecondaryText")
         self.gemini_key_help_label.setWordWrap(True)
@@ -465,6 +353,15 @@ class SettingsPageWidget(QWidget):
         self.api_key_edit = QLineEdit()
         self.api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.api_key_edit.setPlaceholderText("Enter OpenAI-compatible key (Windows Credential Manager)")
+        self.openai_show_btn = QPushButton("Show")
+        self.openai_show_btn.setObjectName("SecondaryIconButton")
+        self.openai_show_btn.setCheckable(True)
+        self.openai_show_btn.toggled.connect(
+            lambda shown: (
+                self.api_key_edit.setEchoMode(QLineEdit.EchoMode.Normal if shown else QLineEdit.EchoMode.Password),
+                self.openai_show_btn.setText("Hide" if shown else "Show"),
+            )
+        )
         self.save_key_btn = QPushButton("Save Key")
         self.save_key_btn.setObjectName("SecondaryIconButton")
         self.save_key_btn.clicked.connect(self._on_save_api_key)
@@ -473,6 +370,7 @@ class SettingsPageWidget(QWidget):
         self.clear_key_btn.clicked.connect(self._on_clear_api_key)
         key_row.addWidget(key_lbl)
         key_row.addWidget(self.api_key_edit, stretch=1)
+        key_row.addWidget(self.openai_show_btn)
         key_row.addWidget(self.save_key_btn)
         key_row.addWidget(self.clear_key_btn)
         ai_layout.addLayout(key_row)
@@ -563,17 +461,285 @@ class SettingsPageWidget(QWidget):
         ai_layout.addLayout(ai_actions_row)
 
         layout.addWidget(ai_card)
+        layout.addStretch(1)
+        return page
 
-        # 3b. Trusted Automation Mode Card (Part 8 simplified permissions)
-        perm_card = QFrame()
-        perm_card.setObjectName("PanelCard")
-        perm_layout = QVBoxLayout(perm_card)
-        perm_layout.setContentsMargins(16, 14, 16, 14)
-        perm_layout.setSpacing(10)
+    def _build_voice_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(4, 2, 10, 12)
+        layout.setSpacing(14)
 
-        perm_heading = QLabel("TRUSTED AUTOMATION & PERMISSIONS")
-        perm_heading.setObjectName("SectionHeader")
-        perm_layout.addWidget(perm_heading)
+        voice_card, voice_layout = self._make_card("VOICE AND SPEECH")
+
+        self.voice_input_checkbox = QCheckBox("Enable Voice Input (Microphone Speech-to-Text)")
+        self.voice_input_checkbox.toggled.connect(
+            lambda checked: self._emit_update({"voice_input_enabled": checked})
+        )
+        voice_layout.addWidget(self.voice_input_checkbox)
+
+        self.voice_output_checkbox = QCheckBox("Enable Voice Responses (Text-to-Speech)")
+        self.voice_output_checkbox.toggled.connect(
+            lambda checked: self._emit_update({"voice_output_enabled": checked})
+        )
+        voice_layout.addWidget(self.voice_output_checkbox)
+
+        self.wake_word_checkbox = QCheckBox('Enable Offline "Hey ORBIT" Wake Word Standby')
+        self.wake_word_checkbox.toggled.connect(
+            lambda checked: self._emit_update({"wake_word_enabled": checked})
+        )
+        voice_layout.addWidget(self.wake_word_checkbox)
+
+        ve_row = QHBoxLayout()
+        ve_label = QLabel("Voice Conversation Engine")
+        ve_label.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600;")
+        self.voice_engine_combo = QComboBox()
+        self.voice_engine_combo.addItem("Gemini Live (Real-Time Native Audio)", userData="gemini_live")
+        self.voice_engine_combo.addItem("Classic Pipeline (Offline Vosk + TTS)", userData="classic_pipeline")
+        self.voice_engine_combo.currentIndexChanged.connect(self._on_voice_engine_changed)
+        ve_row.addWidget(ve_label)
+        ve_row.addStretch(1)
+        ve_row.addWidget(self.voice_engine_combo)
+        voice_layout.addLayout(ve_row)
+
+        live_row = QHBoxLayout()
+        live_mod_lbl = QLabel("Gemini Live Model / Voice")
+        live_mod_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600;")
+        self.live_model_combo = QComboBox()
+        for mod in AVAILABLE_GEMINI_LIVE_MODELS:
+            self.live_model_combo.addItem(mod, userData=mod)
+        self.live_model_combo.currentIndexChanged.connect(self._on_live_model_changed)
+        self.live_voice_combo = QComboBox()
+        for lv in AVAILABLE_GEMINI_LIVE_VOICES:
+            self.live_voice_combo.addItem(lv, userData=lv)
+        self.live_voice_combo.currentIndexChanged.connect(self._on_live_voice_changed)
+        live_row.addWidget(live_mod_lbl)
+        live_row.addStretch(1)
+        live_row.addWidget(self.live_model_combo)
+        live_row.addWidget(self.live_voice_combo)
+        voice_layout.addLayout(live_row)
+
+        live_cost_note = QLabel(
+            "Gemini Live API streams 16 kHz mic input and 24 kHz native speech directly via WebSocket. "
+            "Free tier has strict rate/session limits; paid tier bills audio tokens. "
+            "Switch to Classic Pipeline anytime for offline speech."
+        )
+        live_cost_note.setObjectName("SecondaryText")
+        live_cost_note.setWordWrap(True)
+        voice_layout.addWidget(live_cost_note)
+
+        stt_row = QHBoxLayout()
+        stt_label = QLabel("Speech Recognition Engine")
+        stt_label.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600;")
+        self.stt_provider_combo = QComboBox()
+        self.stt_provider_combo.addItem("Offline (Vosk)", userData="offline_vosk")
+        self.stt_provider_combo.addItem("Online (Google Speech)", userData="online_google")
+        self.stt_provider_combo.currentIndexChanged.connect(self._on_stt_provider_changed)
+        stt_row.addWidget(stt_label)
+        stt_row.addStretch(1)
+        stt_row.addWidget(self.stt_provider_combo)
+        voice_layout.addLayout(stt_row)
+
+        model_row = QHBoxLayout()
+        self.offline_model_status = QLabel("Offline Vosk Model: Checking...")
+        self.offline_model_status.setObjectName("SecondaryText")
+        self.download_model_btn = QPushButton("Download Offline Model (~40 MB)")
+        self.download_model_btn.setObjectName("SecondaryIconButton")
+        self.download_model_btn.clicked.connect(self.download_model_requested.emit)
+        model_row.addWidget(self.offline_model_status, stretch=1)
+        model_row.addWidget(self.download_model_btn)
+        voice_layout.addLayout(model_row)
+
+        mic_row = QHBoxLayout()
+        mic_label = QLabel("Microphone Device")
+        mic_label.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600;")
+        self.mic_combo = QComboBox()
+        self.mic_combo.currentIndexChanged.connect(self._on_mic_changed)
+        self.refresh_devices_btn = QPushButton("Refresh")
+        self.refresh_devices_btn.setObjectName("SecondaryIconButton")
+        self.refresh_devices_btn.clicked.connect(self.refresh_devices_requested.emit)
+        mic_row.addWidget(mic_label)
+        mic_row.addStretch(1)
+        mic_row.addWidget(self.mic_combo)
+        mic_row.addWidget(self.refresh_devices_btn)
+        voice_layout.addLayout(mic_row)
+
+        out_row = QHBoxLayout()
+        out_label = QLabel("Speaker / Output Device")
+        out_label.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600;")
+        self.audio_output_combo = QComboBox()
+        self.audio_output_combo.currentIndexChanged.connect(self._on_audio_output_changed)
+        out_row.addWidget(out_label)
+        out_row.addStretch(1)
+        out_row.addWidget(self.audio_output_combo)
+        voice_layout.addLayout(out_row)
+
+        sens_row = QHBoxLayout()
+        sens_lbl = QLabel("Mic Sensitivity")
+        sens_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600; min-width: 140px;")
+        self.mic_sensitivity_slider = QSlider(Qt.Orientation.Horizontal)
+        self.mic_sensitivity_slider.setRange(50, 150)
+        self.mic_sensitivity_slider.setSingleStep(5)
+        self.mic_sens_value_label = QLabel("1.00x")
+        self.mic_sens_value_label.setStyleSheet(f"color: {PALETTE['cyan']}; font-weight: 600; min-width: 48px;")
+        self.mic_sensitivity_slider.valueChanged.connect(self._on_mic_sens_preview)
+        self.mic_sensitivity_slider.sliderReleased.connect(self._commit_mic_sens)
+        sens_row.addWidget(sens_lbl)
+        sens_row.addWidget(self.mic_sensitivity_slider, stretch=1)
+        sens_row.addWidget(self.mic_sens_value_label)
+        voice_layout.addLayout(sens_row)
+
+        tail_row = QHBoxLayout()
+        tail_lbl = QLabel("Playback Tail Delay")
+        tail_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600; min-width: 140px;")
+        self.tail_delay_slider = QSlider(Qt.Orientation.Horizontal)
+        self.tail_delay_slider.setRange(150, 1500)
+        self.tail_delay_slider.setSingleStep(50)
+        self.tail_delay_value_label = QLabel("400 ms")
+        self.tail_delay_value_label.setStyleSheet(f"color: {PALETTE['cyan']}; font-weight: 600; min-width: 56px;")
+        self.tail_delay_slider.valueChanged.connect(self._on_tail_delay_preview)
+        self.tail_delay_slider.sliderReleased.connect(self._commit_tail_delay)
+        tail_row.addWidget(tail_lbl)
+        tail_row.addWidget(self.tail_delay_slider, stretch=1)
+        tail_row.addWidget(self.tail_delay_value_label)
+        voice_layout.addLayout(tail_row)
+
+        barge_row = QHBoxLayout()
+        self.voice_barge_in_check = QCheckBox("Allow Voice Interruption (Headphones Only)")
+        self.voice_barge_in_check.setToolTip(
+            "Off by default to prevent laptop/desktop speakers from self-interrupting ORBIT."
+        )
+        self.voice_barge_in_check.toggled.connect(
+            lambda checked: self._emit_update({"voice_barge_in_enabled": bool(checked)})
+        )
+        shortcut_lbl = QLabel("Interrupt Shortcut")
+        shortcut_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600;")
+        self.stop_shortcut_combo = QComboBox()
+        for seq in ("Ctrl+Shift+X", "Ctrl+Shift+S", "F9", "Alt+S"):
+            self.stop_shortcut_combo.addItem(seq, userData=seq)
+        self.stop_shortcut_combo.currentIndexChanged.connect(self._on_stop_shortcut_changed)
+        barge_row.addWidget(self.voice_barge_in_check)
+        barge_row.addStretch(1)
+        barge_row.addWidget(shortcut_lbl)
+        barge_row.addWidget(self.stop_shortcut_combo)
+        voice_layout.addLayout(barge_row)
+
+        tts_row = QHBoxLayout()
+        tts_label = QLabel("ORBIT Voice")
+        tts_label.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600;")
+        self.voice_combo = QComboBox()
+        self.voice_combo.currentIndexChanged.connect(self._on_voice_changed)
+        self.preview_voice_btn = QPushButton("Preview Voice")
+        self.preview_voice_btn.setObjectName("SecondaryIconButton")
+        self.preview_voice_btn.clicked.connect(self._on_preview_voice_clicked)
+        tts_row.addWidget(tts_label)
+        tts_row.addStretch(1)
+        tts_row.addWidget(self.voice_combo)
+        tts_row.addWidget(self.preview_voice_btn)
+        voice_layout.addLayout(tts_row)
+
+        tts_note = QLabel(
+            "Online Neural voices use free Edge Read Aloud synthesis ($0, no API key required) "
+            "and fall back automatically to local offline Windows voices when disconnected."
+        )
+        tts_note.setObjectName("SecondaryText")
+        tts_note.setWordWrap(True)
+        voice_layout.addWidget(tts_note)
+
+        speed_row = QHBoxLayout()
+        speed_lbl = QLabel("Speech Speed")
+        speed_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600; min-width: 140px;")
+        self.speed_slider = QSlider(Qt.Orientation.Horizontal)
+        self.speed_slider.setRange(50, 200)
+        self.speed_slider.setSingleStep(5)
+        self.speed_value_label = QLabel("0.93x")
+        self.speed_value_label.setStyleSheet(f"color: {PALETTE['cyan']}; font-weight: 600; min-width: 48px;")
+        self.speed_slider.valueChanged.connect(self._on_speed_preview)
+        self.speed_slider.sliderReleased.connect(self._commit_speed)
+        speed_row.addWidget(speed_lbl)
+        speed_row.addWidget(self.speed_slider, stretch=1)
+        speed_row.addWidget(self.speed_value_label)
+        voice_layout.addLayout(speed_row)
+
+        vol_row = QHBoxLayout()
+        vol_lbl = QLabel("Speech Volume")
+        vol_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600; min-width: 140px;")
+        self.volume_slider = QSlider(Qt.Orientation.Horizontal)
+        self.volume_slider.setRange(0, 100)
+        self.volume_value_label = QLabel("85%")
+        self.volume_value_label.setStyleSheet(f"color: {PALETTE['cyan']}; font-weight: 600; min-width: 48px;")
+        self.volume_slider.valueChanged.connect(self._on_volume_preview)
+        self.volume_slider.sliderReleased.connect(self._commit_volume)
+        vol_row.addWidget(vol_lbl)
+        vol_row.addWidget(self.volume_slider, stretch=1)
+        vol_row.addWidget(self.volume_value_label)
+        voice_layout.addLayout(vol_row)
+
+        test_row = QHBoxLayout()
+        self.test_mic_btn = QPushButton("Test Microphone")
+        self.test_mic_btn.setObjectName("SecondaryIconButton")
+        self.test_mic_btn.clicked.connect(self._on_test_mic_clicked)
+
+        self.test_voice_btn = QPushButton("Test Voice")
+        self.test_voice_btn.setObjectName("PrimaryButton")
+        self.test_voice_btn.clicked.connect(self.test_voice_requested.emit)
+
+        self.voice_test_status = QLabel("Ready for hardware test.")
+        self.voice_test_status.setObjectName("SecondaryText")
+        self.voice_test_status.setWordWrap(True)
+
+        test_row.addWidget(self.test_mic_btn)
+        test_row.addWidget(self.test_voice_btn)
+        test_row.addWidget(self.voice_test_status, stretch=1)
+        voice_layout.addLayout(test_row)
+
+        layout.addWidget(voice_card)
+        layout.addStretch(1)
+        return page
+
+    def _build_appearance_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(4, 2, 10, 12)
+        layout.setSpacing(14)
+
+        pref_card, pref_layout = self._make_card("APPEARANCE & EFFECTS")
+
+        theme_row = QHBoxLayout()
+        theme_label = QLabel("Interface Theme")
+        theme_label.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-weight: 600;")
+        self.theme_combo = QComboBox()
+        for key, theme_data in THEMES.items():
+            self.theme_combo.addItem(theme_data["label"], userData=key)
+        self.theme_combo.currentIndexChanged.connect(self._on_theme_changed)
+        theme_row.addWidget(theme_label)
+        theme_row.addStretch(1)
+        theme_row.addWidget(self.theme_combo)
+        pref_layout.addLayout(theme_row)
+
+        self.animations_checkbox = QCheckBox("Enable AI Core && interface animations")
+        self.animations_checkbox.toggled.connect(
+            lambda checked: self._emit_update({"animations_enabled": checked})
+        )
+        pref_layout.addWidget(self.animations_checkbox)
+
+        self.sound_checkbox = QCheckBox("Enable subtle UI sound effects")
+        self.sound_checkbox.toggled.connect(
+            lambda checked: self._emit_update({"sound_effects_enabled": checked})
+        )
+        pref_layout.addWidget(self.sound_checkbox)
+
+        layout.addWidget(pref_card)
+        layout.addStretch(1)
+        return page
+
+    def _build_automation_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(4, 2, 10, 12)
+        layout.setSpacing(14)
+
+        perm_card, perm_layout = self._make_card("DESKTOP AUTOMATION & PERMISSIONS")
 
         self.trusted_mode_checkbox = QCheckBox(
             "Enable Trusted Automation Mode (automatically allow ordinary app, Chrome, YouTube, UI, "
@@ -615,63 +781,247 @@ class SettingsPageWidget(QWidget):
         perm_note.setWordWrap(True)
         perm_layout.addWidget(perm_note)
 
-        revoke_row = QHBoxLayout()
         self.revoke_permissions_btn = QPushButton("Disable Trusted Mode & Require Confirmations")
         self.revoke_permissions_btn.setObjectName("DangerOutlineButton")
         self.revoke_permissions_btn.clicked.connect(self.revoke_permissions_requested.emit)
-        revoke_row.addWidget(self.revoke_permissions_btn)
-        revoke_row.addStretch(1)
-        perm_layout.addLayout(revoke_row)
+        perm_layout.addWidget(self.revoke_permissions_btn, alignment=Qt.AlignmentFlag.AlignLeft)
 
         layout.addWidget(perm_card)
+        layout.addStretch(1)
+        return page
 
-        # 4. Storage & Diagnostics Card
-        info_card = QFrame()
-        info_card.setObjectName("PanelCard")
-        info_layout = QVBoxLayout(info_card)
-        info_layout.setContentsMargins(16, 14, 16, 14)
-        info_layout.setSpacing(10)
+    def _build_privacy_tab(self, public_settings: dict[str, Any]) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(4, 2, 10, 12)
+        layout.setSpacing(14)
 
-        self.version_label = self._add_info_row(
+        info_card, info_layout = self._make_card("PRIVACY, CREDENTIALS & LOCAL DATA")
+        self._add_info_row(info_layout, "API Key Vault", "Windows Credential Manager (advapi32.dll)")
+        self._add_info_row(info_layout, "SQLite Database", str(public_settings["db_path"]))
+        self._add_info_row(
             info_layout,
-            "Application Version",
-            f"{public_settings['app_name']} v{public_settings['version']}",
-        )
-        self.data_dir_label = self._add_info_row(
-            info_layout,
-            "Data Storage Location",
-            str(public_settings["data_dir"]),
+            "Audio Privacy",
+            "No background recording unless Wake Word or Start Talking is enabled. Offline Vosk runs locally.",
         )
         self._add_info_row(
             info_layout,
-            "SQLite Database",
-            str(public_settings["db_path"]),
-        )
-        self._add_info_row(
-            info_layout,
-            "Privacy & Credentials",
-            "No background mic recording; audio stays local unless Online STT is explicitly selected.",
+            "Data Collection",
+            "Zero hidden telemetry. Conversations, memories, and settings remain strictly on this PC.",
         )
 
         actions_row = QHBoxLayout()
-        self.open_data_btn = QPushButton("Open Data Folder")
-        self.open_data_btn.setObjectName("SecondaryIconButton")
-        self.open_data_btn.clicked.connect(self.open_data_folder_requested.emit)
+        self.privacy_open_data_btn = QPushButton("Open Data Folder")
+        self.privacy_open_data_btn.setObjectName("SecondaryIconButton")
+        self.privacy_open_data_btn.clicked.connect(self.open_data_folder_requested.emit)
 
         self.clear_history_btn = QPushButton("Clear Conversation History")
         self.clear_history_btn.setObjectName("DangerOutlineButton")
         self.clear_history_btn.clicked.connect(self._confirm_clear_history)
 
-        actions_row.addWidget(self.open_data_btn)
+        actions_row.addWidget(self.privacy_open_data_btn)
         actions_row.addStretch(1)
         actions_row.addWidget(self.clear_history_btn)
         info_layout.addLayout(actions_row)
 
         layout.addWidget(info_card)
         layout.addStretch(1)
+        return page
 
-        scroll.setWidget(container)
-        self.sync_from_settings(public_settings)
+    def _build_startup_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(4, 2, 10, 12)
+        layout.setSpacing(14)
+
+        card, c_layout = self._make_card("WINDOWS STARTUP & SYSTEM TRAY")
+
+        self.startup_checkbox = QCheckBox("Launch ORBIT AI automatically when Windows starts")
+        self.startup_checkbox.toggled.connect(
+            lambda checked: self._emit_update({"launch_on_startup": checked})
+        )
+        c_layout.addWidget(self.startup_checkbox)
+
+        self.start_minimized_checkbox = QCheckBox("Start minimized to System Tray after Windows login")
+        self.start_minimized_checkbox.toggled.connect(
+            lambda checked: self._emit_update({"start_minimized_to_tray": checked})
+        )
+        c_layout.addWidget(self.start_minimized_checkbox)
+
+        self.tray_checkbox = QCheckBox("Minimize to System Tray on close (keeps Wake Word listening)")
+        self.tray_checkbox.toggled.connect(
+            lambda checked: self._emit_update({"minimize_to_tray": checked})
+        )
+        c_layout.addWidget(self.tray_checkbox)
+
+        self.startup_status_label = QLabel("Startup registration: Disabled (optional, per-user HKCU Run).")
+        self.startup_status_label.setObjectName("SecondaryText")
+        self.startup_status_label.setWordWrap(True)
+        c_layout.addWidget(self.startup_status_label)
+
+        note = QLabel(
+            "ORBIT AI uses a safe per-user Windows startup entry (no Administrator rights required, "
+            "no terminal window, and single-instance protection prevents duplicate launches)."
+        )
+        note.setStyleSheet(f"color: {PALETTE['text_muted']}; font-size: 11px;")
+        note.setWordWrap(True)
+        c_layout.addWidget(note)
+
+        layout.addWidget(card)
+        layout.addStretch(1)
+        return page
+
+    def _build_updates_tab(self, public_settings: dict[str, Any]) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(4, 2, 10, 12)
+        layout.setSpacing(14)
+
+        card, c_layout = self._make_card("SOFTWARE UPDATES (GITHUB RELEASES)")
+        self._add_info_row(c_layout, "Installed Version", f"v{public_settings.get('version', APP_VERSION)}")
+
+        self.update_status_label = QLabel("Click 'Check for Updates' to check GitHub Releases for a newer version.")
+        self.update_status_label.setObjectName("SecondaryText")
+        self.update_status_label.setWordWrap(True)
+        c_layout.addWidget(self.update_status_label)
+
+        btn_row = QHBoxLayout()
+        self.check_updates_btn = QPushButton("Check for Updates")
+        self.check_updates_btn.setObjectName("PrimaryButton")
+        self.check_updates_btn.clicked.connect(self._on_check_updates_clicked)
+
+        self.download_update_btn = QPushButton("Download && Verify Update")
+        self.download_update_btn.setObjectName("SecondaryIconButton")
+        self.download_update_btn.setEnabled(False)
+        self.download_update_btn.clicked.connect(self.download_update_requested.emit)
+
+        self.open_release_page_btn = QPushButton("Open Releases Page")
+        self.open_release_page_btn.setObjectName("SecondaryIconButton")
+        self.open_release_page_btn.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(self._current_release_url()))
+        )
+
+        btn_row.addWidget(self.check_updates_btn)
+        btn_row.addWidget(self.download_update_btn)
+        btn_row.addWidget(self.open_release_page_btn)
+        btn_row.addStretch(1)
+        c_layout.addLayout(btn_row)
+
+        self.update_progress_bar = QProgressBar()
+        self.update_progress_bar.setRange(0, 100)
+        self.update_progress_bar.setValue(0)
+        self.update_progress_bar.setVisible(False)
+        c_layout.addWidget(self.update_progress_bar)
+
+        self.update_notes_view = QTextBrowser()
+        self.update_notes_view.setMinimumHeight(180)
+        self.update_notes_view.setOpenExternalLinks(True)
+        self.update_notes_view.setPlaceholderText("Release notes will appear here when an update check finishes.")
+        c_layout.addWidget(self.update_notes_view)
+
+        sec_note = QLabel(
+            "Security: ORBIT AI never downloads or installs updates automatically. "
+            "Automatic downloads require a verified SHA-256 checksum before saving."
+        )
+        sec_note.setStyleSheet(f"color: {PALETTE['text_muted']}; font-size: 11px;")
+        sec_note.setWordWrap(True)
+        c_layout.addWidget(sec_note)
+
+        layout.addWidget(card)
+        layout.addStretch(1)
+        return page
+
+    def _build_about_tab(self, public_settings: dict[str, Any]) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(4, 2, 10, 12)
+        layout.setSpacing(14)
+
+        card, c_layout = self._make_card("ABOUT ORBIT AI")
+        self._add_info_row(c_layout, "Application", f"{APP_NAME} v{public_settings.get('version', APP_VERSION)}")
+        self._add_info_row(c_layout, "Tagline", APP_TAGLINE)
+        self._add_info_row(c_layout, "Developer", "Prasad Dommeti")
+        self._add_info_row(c_layout, "License", "MIT License (see THIRD_PARTY_NOTICES.md)")
+
+        sw_row = QHBoxLayout()
+        for label, col, fg in (
+            ("Black #000000", BRAND_BLACK, BRAND_WHITE),
+            ("White #F4F4F4", BRAND_WHITE, "#070609"),
+            ("Purple #81349A", BRAND_PURPLE, BRAND_WHITE),
+            ("Gold #DFB148", BRAND_GOLD, "#070609"),
+        ):
+            chip = QLabel(label)
+            chip.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            chip.setStyleSheet(
+                f"background-color: {col}; color: {fg}; font-size: 11px; font-weight: 700; "
+                f"border: 1px solid {PALETTE['border_glow']}; border-radius: 8px; padding: 6px 10px;"
+            )
+            sw_row.addWidget(chip, stretch=1)
+        c_layout.addLayout(sw_row)
+
+        open_btn = QPushButton("Open Full About Page")
+        open_btn.setObjectName("PrimaryButton")
+        open_btn.clicked.connect(self.open_about_requested.emit)
+        c_layout.addWidget(open_btn, alignment=Qt.AlignmentFlag.AlignLeft)
+
+        layout.addWidget(card)
+        layout.addStretch(1)
+        return page
+
+    def _current_release_url(self) -> str:
+        if self._latest_update and self._latest_update.release_url:
+            return self._latest_update.release_url
+        return RELEASES_PAGE_URL
+
+    def _on_check_updates_clicked(self) -> None:
+        self.check_updates_btn.setEnabled(False)
+        self.download_update_btn.setEnabled(False)
+        self.update_status_label.setText("Checking official GitHub Releases...")
+        self.check_updates_requested.emit()
+
+    def set_update_check_result(self, result: UpdateCheckResult) -> None:
+        """Display results of an asynchronous GitHub Releases update check."""
+        self.check_updates_btn.setEnabled(True)
+        self._latest_update = result
+        if not result.ok:
+            self.update_status_label.setStyleSheet(f"color: {PALETTE['warning']}; font-size: 12px;")
+            self.update_status_label.setText(result.error_message or "Could not check for updates.")
+            self.download_update_btn.setEnabled(False)
+            return
+
+        if result.update_available:
+            self.update_status_label.setStyleSheet(f"color: {BRAND_GOLD}; font-size: 12px; font-weight: 700;")
+            sha_note = (
+                "SHA-256 verified download available."
+                if len(result.expected_sha256) == 64
+                else "No SHA-256 published — download manually from GitHub Releases."
+            )
+            self.update_status_label.setText(
+                f"New version available: v{result.latest_version} (installed v{result.current_version}). {sha_note}"
+            )
+            self.download_update_btn.setEnabled(bool(result.asset_url) and len(result.expected_sha256) == 64)
+            self.update_notes_view.setMarkdown(
+                f"### {result.release_name or 'v' + result.latest_version}\n\n{result.release_notes}"
+            )
+        else:
+            self.update_status_label.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-size: 12px;")
+            self.update_status_label.setText(
+                result.error_message or f"You are up to date (v{result.current_version})."
+            )
+            self.download_update_btn.setEnabled(False)
+            if result.release_notes:
+                self.update_notes_view.setMarkdown(result.release_notes)
+
+    def set_update_download_progress(self, pct: int) -> None:
+        self.update_progress_bar.setVisible(True)
+        self.update_progress_bar.setValue(max(0, min(100, int(pct))))
+
+    def set_update_download_finished(self, ok: bool, message: str) -> None:
+        self.download_update_btn.setEnabled(not ok)
+        self.update_progress_bar.setVisible(False)
+        color = BRAND_GOLD if ok else PALETTE["error"]
+        self.update_status_label.setStyleSheet(f"color: {color}; font-size: 12px;")
+        self.update_status_label.setText(message)
 
     def _add_info_row(self, parent_layout: QVBoxLayout, label: str, value: str) -> QLabel:
         row = QHBoxLayout()
@@ -686,7 +1036,6 @@ class SettingsPageWidget(QWidget):
         return v_lbl
 
     def populate_audio_devices(self, devices: list[AudioDeviceInfo], selected_id: str) -> None:
-        """Populate microphone selection combo box from real system devices."""
         self._loading = True
         try:
             self.mic_combo.clear()
@@ -700,7 +1049,6 @@ class SettingsPageWidget(QWidget):
             self._loading = False
 
     def populate_audio_outputs(self, devices: list[AudioOutputDeviceInfo], selected_id: str) -> None:
-        """Populate speaker/headphone playback device combo box from real system devices."""
         self._loading = True
         try:
             self.audio_output_combo.clear()
@@ -714,7 +1062,6 @@ class SettingsPageWidget(QWidget):
             self._loading = False
 
     def populate_voices(self, voices: list[VoiceInfo], selected_name: str) -> None:
-        """Populate TTS voice selection combo box with neural online and local offline voices."""
         self._loading = True
         try:
             self.voice_combo.clear()
@@ -764,7 +1111,6 @@ class SettingsPageWidget(QWidget):
             self.api_key_status_label.setText(f"OpenAI Key Status: {status_text}")
 
     def populate_gemini_models(self, models: list[str], selected: str) -> None:
-        """Refresh Gemini model dropdown from discovered models while preserving selection."""
         if not models:
             return
         self._loading = True
@@ -787,7 +1133,6 @@ class SettingsPageWidget(QWidget):
         self.ai_connection_status.setText(message)
 
     def sync_from_settings(self, public_settings: dict[str, Any]) -> None:
-        """Update control states from persisted settings without triggering feedback loops."""
         self._loading = True
         try:
             target_theme = str(public_settings.get("theme", "orbit_obsidian"))
@@ -795,10 +1140,19 @@ class SettingsPageWidget(QWidget):
             if idx >= 0:
                 self.theme_combo.setCurrentIndex(idx)
 
-            self.startup_checkbox.setChecked(bool(public_settings.get("launch_on_startup", False)))
+            startup_on = bool(public_settings.get("launch_on_startup", False))
+            self.startup_checkbox.setChecked(startup_on)
+            self.start_minimized_checkbox.setChecked(bool(public_settings.get("start_minimized_to_tray", False)))
             self.tray_checkbox.setChecked(bool(public_settings.get("minimize_to_tray", False)))
+            self.startup_status_label.setText(
+                "Startup registration: Enabled (per-user HKCU Run — launches ORBIT AI automatically at login)."
+                if startup_on
+                else "Startup registration: Disabled (optional, per-user HKCU Run)."
+            )
+
             self.sound_checkbox.setChecked(bool(public_settings.get("sound_effects_enabled", True)))
             self.animations_checkbox.setChecked(bool(public_settings.get("animations_enabled", True)))
+            self.offline_mode_checkbox.setChecked(bool(public_settings.get("offline_mode_only", False)))
 
             self.voice_input_checkbox.setChecked(bool(public_settings.get("voice_input_enabled", True)))
             self.voice_output_checkbox.setChecked(bool(public_settings.get("voice_output_enabled", True)))
@@ -808,9 +1162,9 @@ class SettingsPageWidget(QWidget):
             self.remember_permissions_checkbox.setChecked(bool(public_settings.get("remember_approved_permissions", False)))
             for key, combo in self._tool_policy_combos.items():
                 val = str(public_settings.get(key, "ask"))
-                idx = combo.findData(val)
-                if idx >= 0:
-                    combo.setCurrentIndex(idx)
+                c_idx = combo.findData(val)
+                if c_idx >= 0:
+                    combo.setCurrentIndex(c_idx)
 
             provider = str(public_settings.get("stt_provider", "offline_vosk"))
             p_idx = self.stt_provider_combo.findData(provider)
@@ -913,12 +1267,6 @@ class SettingsPageWidget(QWidget):
             theme_key = self.theme_combo.itemData(index)
             if theme_key:
                 self._emit_update({"theme": str(theme_key)})
-
-    def _on_tool_policy_changed(self, setting_key: str, combo: QComboBox) -> None:
-        if not self._loading:
-            val = combo.itemData(combo.currentIndex())
-            if val:
-                self._emit_update({setting_key: str(val)})
 
     def _on_stt_provider_changed(self, index: int) -> None:
         if not self._loading:
@@ -1064,6 +1412,20 @@ class SettingsPageWidget(QWidget):
     def _emit_update(self, payload: dict[str, Any]) -> None:
         if not self._loading:
             self.settings_changed.emit(payload)
+            self.saved_status_badge.setVisible(True)
+            self._saved_badge_timer.start()
+
+    def _confirm_restore_defaults(self) -> None:
+        reply = QMessageBox.question(
+            self,
+            "Restore Default Settings",
+            "Restore all preferences to their default values?\n\n"
+            "Your saved API keys, conversations, and memories will NOT be deleted.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            self.restore_defaults_requested.emit()
 
     def _confirm_clear_history(self) -> None:
         reply = QMessageBox.question(

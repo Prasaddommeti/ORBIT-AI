@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, Qt, QTimer
+from PySide6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QCloseEvent, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QFrame,
@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 from core.app_controller import AppController
 from core.state import STATE_METADATA, AppState
 from services.security_service import activate_window_hwnd
+from services.update_service import UpdateCheckResult, check_for_updates, download_and_verify_installer
 from ui.components import (
     AboutPageWidget,
     AICoreWidget,
@@ -35,6 +36,7 @@ from ui.components import (
     ExecutionOverlayBar,
     FloatingAgentHUD,
     MemoryManagerDialog,
+    OnboardingWizardDialog,
     QuickActionsWidget,
     SettingsPageWidget,
     SidebarWidget,
@@ -42,6 +44,35 @@ from ui.components import (
     VoiceVisualizerWidget,
 )
 from ui.theme import PALETTE, build_stylesheet
+
+
+class _UpdateCheckThread(QThread):
+    finished_check = Signal(object)
+
+    def __init__(self, current_version: str) -> None:
+        super().__init__()
+        self._current_version = current_version
+
+    def run(self) -> None:
+        self.finished_check.emit(check_for_updates(self._current_version))
+
+
+class _UpdateDownloadThread(QThread):
+    progress = Signal(int)
+    finished_download = Signal(bool, object, str)
+
+    def __init__(self, result: UpdateCheckResult, dest_dir: Path) -> None:
+        super().__init__()
+        self._result = result
+        self._dest_dir = dest_dir
+
+    def run(self) -> None:
+        ok, path, msg = download_and_verify_installer(
+            self._result,
+            self._dest_dir,
+            progress_cb=self.progress.emit,
+        )
+        self.finished_download.emit(ok, path, msg)
 
 
 class MainWindow(QMainWindow):
@@ -332,6 +363,14 @@ class MainWindow(QMainWindow):
         self.settings_page.test_ai_connection_requested.connect(self._on_test_ai_connection)
         self.settings_page.manage_memories_requested.connect(self._open_memory_manager)
         self.settings_page.revoke_permissions_requested.connect(self.controller.revoke_trusted_permissions)
+        self.settings_page.reopen_onboarding_requested.connect(self.open_onboarding_wizard)
+        self.settings_page.restore_defaults_requested.connect(self.controller.restore_default_settings)
+        self.settings_page.check_updates_requested.connect(self._on_check_updates_requested)
+        self.settings_page.download_update_requested.connect(self._on_download_update_requested)
+        self.settings_page.open_about_requested.connect(lambda: self.navigate_to("about"))
+        self._update_check_thread: _UpdateCheckThread | None = None
+        self._update_download_thread: _UpdateDownloadThread | None = None
+        self._pending_update_result: UpdateCheckResult | None = None
 
         # Controller, Voice, & AI events -> UI panels
         events.state_changed.connect(self._on_state_changed)
@@ -507,6 +546,59 @@ class MainWindow(QMainWindow):
     def _open_memory_manager(self) -> None:
         dialog = MemoryManagerDialog(self.controller, self)
         dialog.exec()
+
+    def open_onboarding_wizard(self) -> None:
+        """Show the beginner-friendly first-launch welcome and Gemini setup wizard."""
+        dialog = OnboardingWizardDialog(assets_dir=self.assets_dir, controller=self.controller, parent=self)
+        dialog.exec()
+        self.settings_page.set_api_key_status(self.controller.get_ai_api_key_status("gemini"), provider="gemini")
+        self.settings_page.sync_from_settings(self.controller.settings.to_public_dict())
+
+    def has_system_tray(self) -> bool:
+        return self._tray_icon is not None and self._tray_icon.isVisible()
+
+    def _on_check_updates_requested(self) -> None:
+        if self._update_check_thread is not None and self._update_check_thread.isRunning():
+            return
+        thread = _UpdateCheckThread(self.controller.settings.version)
+        self._update_check_thread = thread
+        thread.finished_check.connect(self._on_update_check_finished)
+        thread.start()
+
+    def _on_update_check_finished(self, result: UpdateCheckResult) -> None:
+        self._pending_update_result = result if result.update_available else None
+        self.settings_page.set_update_check_result(result)
+
+    def _on_download_update_requested(self) -> None:
+        if self._pending_update_result is None or not self._pending_update_result.update_available:
+            return
+        reply = QMessageBox.question(
+            self,
+            "Download ORBIT AI Update",
+            f"Download ORBIT AI v{self._pending_update_result.latest_version} "
+            f"({self._pending_update_result.asset_name}) and verify its SHA-256 checksum?\n\n"
+            "Nothing will be installed automatically without your approval.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        dest = self.controller.settings.data_dir / "updates"
+        thread = _UpdateDownloadThread(self._pending_update_result, dest)
+        self._update_download_thread = thread
+        thread.progress.connect(self.settings_page.set_update_download_progress)
+        thread.finished_download.connect(self._on_update_download_finished)
+        thread.start()
+
+    def _on_update_download_finished(self, ok: bool, path: object, message: str) -> None:
+        self.settings_page.set_update_download_finished(ok, message)
+        if ok and path is not None:
+            QMessageBox.information(
+                self,
+                "Update Verified",
+                f"Installer verified and saved cleanly:\n{path}\n\n"
+                "Close ORBIT AI and run the installer when you are ready to upgrade.",
+            )
 
     def _refresh_voice_hardware_lists(self) -> None:
         vc = self.controller.voice_controller
@@ -727,12 +819,12 @@ class MainWindow(QMainWindow):
         self._force_quit = True
         self.close()
 
-    def hide_to_tray(self) -> None:
+    def hide_to_tray(self, silent: bool = False) -> None:
         """Hide window to the Windows system tray while keeping offline Wake Word active."""
         self.ai_core.set_paused(True)
         self._health_timer.stop()
         self.hide()
-        if self._tray_icon is not None and self._tray_icon.isVisible():
+        if not silent and self._tray_icon is not None and self._tray_icon.isVisible():
             self._tray_icon.showMessage(
                 self.controller.settings.app_name,
                 'Running in system tray. Say "Hey ORBIT" or click the tray icon to open.',

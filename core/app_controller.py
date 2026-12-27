@@ -455,6 +455,12 @@ class AppController:
             self.settings.theme = theme
         if "launch_on_startup" in persisted:
             self.settings.launch_on_startup = persisted["launch_on_startup"].lower() == "true"
+        if "start_minimized_to_tray" in persisted:
+            self.settings.start_minimized_to_tray = persisted["start_minimized_to_tray"].lower() == "true"
+        if "onboarding_completed" in persisted:
+            self.settings.onboarding_completed = persisted["onboarding_completed"].lower() == "true"
+        if "offline_mode_only" in persisted:
+            self.settings.offline_mode_only = persisted["offline_mode_only"].lower() == "true"
         if "minimize_to_tray" in persisted:
             self.settings.minimize_to_tray = persisted["minimize_to_tray"].lower() == "true"
         if "sound_effects_enabled" in persisted:
@@ -566,7 +572,6 @@ class AppController:
             playback_tail_delay_ms=self.settings.playback_tail_delay_ms,
             voice_barge_in_enabled=self.settings.voice_barge_in_enabled,
         )
-        self._sync_live_wake_routing()
         self._sync_live_wake_routing()
         self.events.settings_updated.emit(self.settings.to_public_dict())
 
@@ -2307,7 +2312,7 @@ class AppController:
             self.events.voice_mode_changed.emit(False)
             return
 
-        wants_live = self.settings.voice_engine_mode == "gemini_live"
+        wants_live = self.settings.voice_engine_mode == "gemini_live" and not self.settings.offline_mode_only
         if wants_live and self.gemini_live.is_available:
             if not self._connectivity_checker():
                 self._record_activity(
@@ -2684,6 +2689,23 @@ class AppController:
             self.settings.minimize_to_tray = enabled
             self.db_manager.set_setting("minimize_to_tray", str(enabled).lower())
 
+        if "start_minimized_to_tray" in updates:
+            start_min = bool(updates["start_minimized_to_tray"])
+            self.settings.start_minimized_to_tray = start_min
+            self.db_manager.set_setting("start_minimized_to_tray", str(start_min).lower())
+
+        if "onboarding_completed" in updates:
+            completed = bool(updates["onboarding_completed"])
+            self.settings.onboarding_completed = completed
+            self.db_manager.set_setting("onboarding_completed", str(completed).lower())
+
+        if "offline_mode_only" in updates:
+            offline_only = bool(updates["offline_mode_only"])
+            self.settings.offline_mode_only = offline_only
+            self.db_manager.set_setting("offline_mode_only", str(offline_only).lower())
+            if offline_only and self.gemini_live.is_active:
+                self.gemini_live.stop_session("Switched to Offline Mode.")
+
         if "voice_input_enabled" in updates:
             enabled = bool(updates["voice_input_enabled"])
             self.settings.voice_input_enabled = enabled
@@ -2890,6 +2912,44 @@ class AppController:
         self.events.settings_updated.emit(public)
         self.events.notification_raised.emit("INFO", "Settings saved.")
         return public
+
+    def restore_default_settings(self) -> dict[str, Any]:
+        """Restore non-secret preferences to defaults while preserving credentials, chats, and memories."""
+        from config.settings import AppSettings, DEFAULT_GEMINI_LIVE_MODEL, DEFAULT_GEMINI_LIVE_VOICE, DEFAULT_THEME
+
+        defaults = {
+            "theme": DEFAULT_THEME,
+            "launch_on_startup": False,
+            "start_minimized_to_tray": False,
+            "minimize_to_tray": False,
+            "offline_mode_only": False,
+            "sound_effects_enabled": True,
+            "animations_enabled": True,
+            "voice_input_enabled": True,
+            "voice_output_enabled": True,
+            "wake_word_enabled": True,
+            "speech_rate": 0.93,
+            "speech_volume": 0.85,
+            "mic_sensitivity": 1.0,
+            "playback_tail_delay_ms": 400,
+            "voice_barge_in_enabled": False,
+            "stop_speaking_shortcut": "Ctrl+Shift+X",
+            "stt_provider": "offline_vosk",
+            "voice_engine_mode": "gemini_live",
+            "gemini_live_model": DEFAULT_GEMINI_LIVE_MODEL,
+            "gemini_live_voice": DEFAULT_GEMINI_LIVE_VOICE,
+            "preferred_email_service": "gmail",
+            "trusted_desktop_mode": True,
+            "remember_approved_permissions": False,
+            "ai_gemini_model": AppSettings().ai_provider.gemini_model,
+            "ai_temperature": 0.7,
+            "ai_max_tokens": 800,
+            "ai_streaming_enabled": True,
+            "ai_memory_enabled": True,
+            "ai_ollama_fallback_enabled": True,
+            "onboarding_completed": True,
+        }
+        return self.update_settings(defaults)
 
     def clear_conversations(self) -> int:
         """Delete stored conversation history, cancel pending tasks, stop audio, and reset UI cleanly."""

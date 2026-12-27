@@ -122,11 +122,18 @@ def main() -> int:
 
     # Retain strong references on QApplication so Python GC never collects core objects during exec().
     setattr(app, "_orbit_references", (window, _controller, guard))
-    window.show()
-    window.raise_()
-    window.activateWindow()
+    start_hidden = startup_launch and _controller.settings.start_minimized_to_tray and window.has_system_tray()
+    if start_hidden:
+        window.hide_to_tray(silent=True)
+    else:
+        window.show()
+        window.raise_()
+        window.activateWindow()
     if splash is not None:
         splash.finish(window)
+
+    if not startup_launch and not _controller.settings.onboarding_completed:
+        window.open_onboarding_wizard()
 
     logger = get_logger("main")
     logger.info("ORBIT AI window shown; entering Qt event loop.")

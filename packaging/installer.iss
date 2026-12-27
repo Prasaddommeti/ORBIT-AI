@@ -4,13 +4,13 @@
 [Setup]
 AppId={{8D6B4A2E-1B89-4F0E-A917-9F1E2F4C0A01}
 AppName=ORBIT AI
-AppVersion=0.4.1
+AppVersion=0.5.0
 AppPublisher=ORBIT AI Contributors
-VersionInfoVersion=0.4.1.0
+VersionInfoVersion=0.5.0.0
 VersionInfoCompany=ORBIT AI Contributors
 VersionInfoDescription=ORBIT AI Desktop Assistant Setup
 VersionInfoProductName=ORBIT AI
-VersionInfoProductVersion=0.4.1
+VersionInfoProductVersion=0.5.0
 VersionInfoCopyright=Copyright (C) 2026 ORBIT AI Contributors (MIT License)
 DefaultDirName={localappdata}\Programs\ORBIT AI
 DefaultGroupName=ORBIT AI
@@ -18,7 +18,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\Output
-OutputBaseFilename=ORBIT-AI-Setup-0.4.1-win64
+OutputBaseFilename=ORBIT-AI-Setup-0.5.0-win64
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern

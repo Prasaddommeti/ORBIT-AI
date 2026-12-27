@@ -8,7 +8,7 @@ from pathlib import Path
 
 APP_NAME = "ORBIT AI"
 APP_TAGLINE = "Your AI. Your Desktop. Your Universe."
-APP_VERSION = "0.4.1"
+APP_VERSION = "0.5.0"
 APP_IDENTIFIER = "OrbitAI.DesktopAssistant"
 DEFAULT_THEME = "orbit_obsidian"
 AVAILABLE_THEMES = ("orbit_obsidian", "orbit_burgundy", "dark_orbital", "midnight_cyan", "deep_cobalt")
@@ -73,7 +73,10 @@ class AppSettings:
     app_identifier: str = APP_IDENTIFIER
     theme: str = DEFAULT_THEME
     launch_on_startup: bool = False
+    start_minimized_to_tray: bool = False
     minimize_to_tray: bool = False
+    onboarding_completed: bool = False
+    offline_mode_only: bool = False
     sound_effects_enabled: bool = True
     animations_enabled: bool = True
     voice_input_enabled: bool = True
@@ -172,7 +175,10 @@ class AppSettings:
             "version": self.version,
             "theme": self.theme,
             "launch_on_startup": self.launch_on_startup,
+            "start_minimized_to_tray": self.start_minimized_to_tray,
             "minimize_to_tray": self.minimize_to_tray,
+            "onboarding_completed": self.onboarding_completed,
+            "offline_mode_only": self.offline_mode_only,
             "sound_effects_enabled": self.sound_effects_enabled,
             "animations_enabled": self.animations_enabled,
             "voice_input_enabled": self.voice_input_enabled,

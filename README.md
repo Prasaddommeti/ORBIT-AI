@@ -2,9 +2,9 @@
 
 **Tagline:** *Your AI. Your Desktop. Your Universe.*
 
-**ORBIT AI** (`v0.4.0`) is a native Windows 10 / Windows 11 desktop AI assistant built with Python, **PySide6 (Qt6)**, and **SQLite**. It combines a futuristic holographic interface, offline-first **"Hey ORBIT"** wake-word detection, real-time **Gemini Live** voice conversation + offline Vosk/SAPI fallback, hybrid cloud/local AI reasoning led by **Google Gemini**, Windows desktop automation, persistent user-approved memory, and strict security boundaries.
+**ORBIT AI** (`v0.5.0`) is a native Windows 10 / Windows 11 desktop AI assistant built with Python, **PySide6 (Qt6)**, and **SQLite**. It combines a futuristic holographic interface matching the official black, white, purple-to-gold **Orbit AI** brand, a beginner-friendly **first-launch onboarding & Easy Gemini Setup wizard**, offline-first **"Hey ORBIT"** wake-word detection, real-time **Gemini Live** voice conversation + offline Vosk/SAPI fallback, hybrid cloud/local AI reasoning led by **Google Gemini**, Windows desktop automation, persistent user-approved memory, SHA-256 verified GitHub update checks, and strict security boundaries.
 
-> **Project Status:** Parts 1–4, Gemini Live real-time voice, desktop/browser UI automation, performance stability fixes, Windows auto-startup, system tray foreground wake, and ChatGPT-style conversation UI are implemented and verified.
+> **Project Status:** `v0.5.0` introduces the complete public Windows UX upgrade (first-launch welcome wizard, Show/Hide Gemini API key setup + Offline Mode, 9-category Settings, optional start-minimized-to-tray Windows startup, restore defaults, and safe SHA-256 verified update checks) while preserving all existing modules and user data.
 
 ---
 
@@ -32,11 +32,33 @@
 
 ## Screenshots
 
-### Dashboard & Holographic AI Core
+### Dashboard & Official Branding
 ![ORBIT AI Dashboard](docs/images/dashboard.png)
 
-### Settings — Voice, Google Gemini, OpenAI & Ollama Configuration
+### First-Launch Onboarding Wizard
+
+#### Step 1 — Welcome to ORBIT AI
+![ORBIT AI Onboarding Welcome](docs/images/onboarding-welcome.png)
+
+#### Step 2 — Easy Gemini Setup & Offline Mode
+![ORBIT AI Onboarding Gemini Setup](docs/images/onboarding-gemini.png)
+
+#### Step 3 — Optional Windows Startup & Privacy
+![ORBIT AI Onboarding Startup and Privacy](docs/images/onboarding-startup.png)
+
+### Categorized Settings (`v0.5.0`)
+
+#### General — Welcome Guide & Restore Defaults
+![ORBIT AI Settings General](docs/images/settings-general.png)
+
+#### AI Providers — Gemini, OpenAI, Ollama & Offline Mode
 ![ORBIT AI Settings and Gemini Configuration](docs/images/settings-gemini.png)
+
+#### Startup & System Tray
+![ORBIT AI Settings Startup](docs/images/settings-startup.png)
+
+#### Software Updates (GitHub Releases & SHA-256 Verification)
+![ORBIT AI Settings Updates](docs/images/settings-updates.png)
 
 ---
 
@@ -67,15 +89,19 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for full component and state-ma
 
 ### Option A — Download Windows Installer (No Python Required)
 
-1. Download **`ORBIT-AI-Setup-0.4.0-win64.exe`** from [GitHub Releases](https://github.com/Prasaddommeti/ORBIT-AI/releases).
-2. *(Recommended)* Verify the SHA-256 checksum matches the `v0.4.0` release checksum (`430EBC071F0AA5FD5E7D588D9D320A68B1731464CC21EE3CA15B46B910A04477`):
+1. Download **`ORBIT-AI-Setup-0.5.0-win64.exe`** from [GitHub Releases](https://github.com/Prasaddommeti/ORBIT-AI/releases) (previous releases `v0.4.0` and `v0.4.1` remain available separately).
+2. *(Recommended)* Verify the SHA-256 checksum matches the `v0.5.0` release checksum published on GitHub Releases:
    ```powershell
-   Get-FileHash .\ORBIT-AI-Setup-0.4.0-win64.exe -Algorithm SHA256
+   Get-FileHash .\ORBIT-AI-Setup-0.5.0-win64.exe -Algorithm SHA256
    ```
-3. Run the installer — it installs cleanly per user into `%LOCALAPPDATA%\Programs\ORBIT AI` without requiring Administrator privileges, and includes standard **Add or Remove Programs** uninstallation (preserving your `%LOCALAPPDATA%\ORBIT-AI` database, memories, logs, and Vosk models).
-4. **First-Time Quick Start:** Open **ORBIT AI** → try offline commands right away (`"what time is it"`, `"system info"`) → go to **Settings** to paste your own Gemini API key (`Save Key` + `Test AI Connection`) and download the `~40 MB` offline Vosk speech model.
+3. Run the installer — it installs cleanly per user into `%LOCALAPPDATA%\Programs\ORBIT AI` without requiring Administrator privileges, creates Start Menu and optional Desktop shortcuts with the official ORBIT AI icon, and preserves your `%LOCALAPPDATA%\ORBIT-AI` database, credentials, memories, logs, and Vosk models during upgrades and uninstalls.
+4. **First-Launch Welcome Wizard:** On first start, the guided 4-step onboarding wizard helps you:
+   - Learn what ORBIT AI can do (Voice Interaction, Smart AI Chat, Safe Desktop Automation)
+   - Paste and safely test your own **Google Gemini API key** (with **Show / Hide** toggle, stored in Windows Credential Manager) — **or** click **Use Offline Mode (No API Key)**
+   - Optionally enable per-user **Launch when Windows starts** and **Start minimized to system tray**
+   - Reopen this wizard anytime from **Settings → General → Reopen Welcome Guide**.
 
-> **Installer Testing Notice:** The `v0.4.0` executable passed isolated frozen startup checks on Windows 11, while clean-machine VM install/uninstall verification is still pending. Windows Defender SmartScreen may warn on unsigned binaries; always verify the SHA-256 checksum before running.
+> **Installer Testing Notice:** Windows Defender SmartScreen may warn on unsigned installers; always verify the SHA-256 checksum before running. Clean-machine Windows VM install/uninstall verification is pending.
 
 ### Option B — Run from Source
 
@@ -163,9 +189,13 @@ ORBIT AI uses **offline Vosk** speech recognition by default so microphone audio
 
 ---
 
+## Settings Categories & Updates (`v0.5.0`)
+
+Settings are organized into 9 categories: **General** (reopen Welcome Guide, restore defaults while preserving keys/chats/memories), **AI Providers** (Gemini, OpenAI-compatible, Ollama, Show/Hide key fields, Offline Mode Only), **Voice and Speech**, **Appearance** (`ORBIT Obsidian (Official)` default plus 4 optional themes), **Desktop Automation**, **Privacy and Security**, **Startup** (optional HKCU Run auto-launch + Start minimized to tray), **Updates** (manual GitHub Releases check with release notes preview and mandatory SHA-256 verification before saving any downloaded installer), and **About ORBIT AI**.
+
 ## Windows Auto-Startup, Offline vs. Online & Chat Guide
 
-- **Automatic Windows Startup:** Enable **Launch ORBIT AI automatically when Windows starts** in **Settings → General & Interface**. ORBIT registers a per-user `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ORBIT_AI` entry launching `pythonw.exe` cleanly with `--startup` and single-instance protection (so duplicate launches bring the existing window forward instead of spawning extra processes).
+- **Automatic Windows Startup:** Enable **Launch ORBIT AI automatically when Windows starts** in **Settings → Startup** (disabled by default). Optionally check **Start minimized to System Tray after Windows login**. ORBIT registers a per-user `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ORBIT_AI` entry launching cleanly with `--startup` (no terminal window, no admin privileges, single-instance protected).
 - **Offline Behavior:** Offline Vosk wake-word (`"Hey ORBIT"`), local time/date/help queries, local desktop commands (`open chrome`, `open file explorer`, `open vs code`, `take screenshot`, `system info`), and local Windows SAPI TTS work without internet. Online Gemini chat / Gemini Live clearly inform you when an internet connection is required.
 - **ChatGPT-Style Conversation & Clear Chat:** User messages appear on the right and ORBIT AI responses appear on the left with readable paragraphs, inline code formatting, timestamps, auto-scroll, **New Chat** (preserves memories), and **Clear Chat** (clears visible UI, SQLite chat history, audio playback, and active turns cleanly without deleting settings).
 
@@ -218,6 +248,7 @@ ORBIT-AI/
 ├── CONTRIBUTING.md
 ├── CODE_OF_CONDUCT.md
 ├── SECURITY.md
+├── THIRD_PARTY_NOTICES.md
 ├── LICENSE
 ├── .gitignore
 ├── config/
@@ -227,7 +258,8 @@ ORBIT-AI/
 │   ├── __init__.py
 │   ├── app_controller.py
 │   ├── event_manager.py
-│   └── state.py
+│   ├── state.py
+│   └── task_context.py
 ├── database/
 │   ├── __init__.py
 │   └── db_manager.py
@@ -236,7 +268,10 @@ ORBIT-AI/
 │   ├── ai_engine.py
 │   ├── ai_provider.py
 │   ├── audio_manager.py
+│   ├── audio_state.py
+│   ├── clipboard_service.py
 │   ├── context_manager.py
+│   ├── desktop_agent_service.py
 │   ├── desktop_automation_service.py
 │   ├── gemini_live_service.py
 │   ├── gemini_provider.py
@@ -248,58 +283,102 @@ ORBIT-AI/
 │   ├── openai_provider.py
 │   ├── permission_service.py
 │   ├── quick_actions_service.py
+│   ├── screen_perception_service.py
 │   ├── security_service.py
 │   ├── speech_to_text.py
+│   ├── terminal_project_service.py
 │   ├── text_to_speech.py
 │   ├── tool_registry.py
+│   ├── update_service.py
+│   ├── user_input_monitor.py
+│   ├── visual_grounding_service.py
+│   ├── visual_mouse_service.py
 │   ├── voice_controller.py
-│   └── wake_word_service.py
+│   ├── wake_word_service.py
+│   ├── whatsapp_service.py
+│   └── windows_control_service.py
 ├── ui/
 │   ├── __init__.py
 │   ├── main_window.py
 │   ├── theme.py
 │   └── components/
 │       ├── __init__.py
+│       ├── about_page.py
 │       ├── ai_core.py
 │       ├── command_input.py
 │       ├── conversation_panel.py
+│       ├── execution_overlay.py
 │       ├── memory_dialog.py
+│       ├── onboarding_wizard.py
 │       ├── quick_actions.py
 │       ├── settings_page.py
 │       ├── sidebar.py
+│       ├── splash_screen.py
 │       ├── status_panel.py
 │       └── voice_visualizer.py
 ├── assets/
-│   ├── icons/orbit_logo.svg
+│   ├── icons/
+│   │   ├── orbit_logo.ico
+│   │   ├── orbit_logo.svg
+│   │   └── orbit_logo_icon.png
 │   └── images/
-│       └── .gitkeep
+│       ├── .gitkeep
+│       ├── installer_wizard.bmp
+│       ├── installer_wizard_small.bmp
+│       ├── orbit_logo_mark.png
+│       ├── orbit_logo_original.png
+│       ├── orbit_logo_splash.png
+│       ├── orbit_logo_square.png
+│       ├── orbit_logo_transparent.png
+│       ├── orbit_logo_transparent_sm.png
+│       ├── orbit_logo_wordmark.png
+│       └── orbit_mark_original.png
 ├── docs/
 │   ├── ARCHITECTURE.md
 │   ├── PACKAGING.md
 │   └── images/
 │       ├── dashboard.png
-│       └── settings-gemini.png
+│       ├── onboarding-gemini.png
+│       ├── onboarding-startup.png
+│       ├── onboarding-welcome.png
+│       ├── settings-gemini.png
+│       ├── settings-general.png
+│       ├── settings-startup.png
+│       └── settings-updates.png
 ├── packaging/
 │   ├── orbit_ai.spec
 │   └── installer.iss
 └── tests/
     ├── conftest.py
     ├── test_ai_part4.py
+    ├── test_branding.py
     ├── test_database.py
     ├── test_gemini_provider.py
     ├── test_part5_1_windows_control.py
+    ├── test_part5_2_media_and_email.py
     ├── test_part6_desktop_whatsapp_chat.py
     ├── test_part7_2_automation.py
     ├── test_part7_3_reliability.py
+    ├── test_part7_4_live_reliability.py
+    ├── test_part7_5_reliability.py
     ├── test_part8_trusted_automation.py
     ├── test_part9_wake_word_reliability.py
     ├── test_phase12_fixes.py
+    ├── test_phase13_desktop_voice.py
+    ├── test_phase14_browser_interaction.py
+    ├── test_phase5_gemini_live.py
     ├── test_phase6_stability.py
+    ├── test_phase7_desktop_experience.py
     ├── test_settings.py
+    ├── test_skydive_phase1.py
+    ├── test_startup.py
     ├── test_ui_part2.py
     ├── test_ui_simplification_and_voice_reliability.py
+    ├── test_v050_ux.py
+    ├── test_visible_desktop_default.py
     ├── test_visual_phase2.py
     ├── test_voice_echo_and_interruption.py
+    ├── test_voice_part3.py
     └── test_voice_quality.py
 ```
 

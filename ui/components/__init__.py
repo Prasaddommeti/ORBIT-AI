@@ -6,6 +6,7 @@ from ui.components.command_input import CommandInputWidget
 from ui.components.conversation_panel import ConversationPanelWidget
 from ui.components.execution_overlay import ExecutionOverlayBar, FloatingAgentHUD
 from ui.components.memory_dialog import MemoryManagerDialog
+from ui.components.onboarding_wizard import OnboardingWizardDialog
 from ui.components.quick_actions import QuickActionsWidget
 from ui.components.settings_page import SettingsPageWidget
 from ui.components.sidebar import SidebarWidget
@@ -21,6 +22,7 @@ __all__ = [
     "ExecutionOverlayBar",
     "FloatingAgentHUD",
     "MemoryManagerDialog",
+    "OnboardingWizardDialog",
     "OrbitSplashScreen",
     "QuickActionsWidget",
     "SettingsPageWidget",
