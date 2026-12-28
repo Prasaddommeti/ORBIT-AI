@@ -337,6 +337,86 @@ class VoiceController(QObject):
     def is_offline_model_available(self) -> bool:
         return self.stt_service.is_offline_model_available()
 
+    def diagnose_voice_system(self) -> dict[str, object]:
+        """Collect non-destructive hardware, dependency, and offline model diagnostics."""
+        from services import speech_to_text as stt_mod
+
+        input_devs = self.list_microphones()
+        output_devs = self.list_audio_outputs()
+        try:
+            _, resolved_mic = self.audio_manager.resolve_device(self.settings.microphone_device_id)
+            mic_error = ""
+        except AudioDeviceError as exc:
+            resolved_mic = ""
+            mic_error = str(exc)
+
+        model_dir = self.stt_service.find_offline_model_dir(
+            language=getattr(self.settings, "stt_language", "en-IN")
+        )
+        vosk_installed = stt_mod.vosk is not None
+        tts_available = bool(self.tts_service.is_available)
+        tts_engine = str(getattr(self.tts_service, "engine_name", "unavailable"))
+        neural_available = bool(
+            hasattr(self.tts_service, "_neural_provider")
+            and getattr(self.tts_service._neural_provider, "is_available", False)
+        )
+        return {
+            "sounddevice_available": bool(self.audio_manager.is_available),
+            "voice_input_enabled": bool(self.settings.voice_input_enabled),
+            "voice_output_enabled": bool(self.settings.voice_output_enabled),
+            "input_device_count": len(input_devs),
+            "output_device_count": len(output_devs),
+            "selected_microphone": resolved_mic,
+            "microphone_error": mic_error,
+            "vosk_installed": vosk_installed,
+            "offline_model_available": model_dir is not None and vosk_installed,
+            "offline_model_name": model_dir.name if model_dir is not None else "",
+            "stt_provider": self.settings.stt_provider,
+            "tts_available": tts_available,
+            "tts_engine": tts_engine,
+            "neural_tts_available": neural_available,
+            "speech_rate": float(self.settings.speech_rate),
+            "offline_ready": bool(input_devs) and model_dir is not None and vosk_installed and tts_available,
+        }
+
+    def format_voice_diagnostics(self) -> str:
+        """Render a clear user-facing voice diagnostics summary without exposing user paths."""
+        diag = self.diagnose_voice_system()
+        mic_line = (
+            f"OK — {diag['selected_microphone']} ({diag['input_device_count']} device(s))"
+            if diag["selected_microphone"]
+            else f"MISSING — {diag['microphone_error'] or 'No microphone detected'}"
+        )
+        model_line = (
+            f"Installed ({diag['offline_model_name']})"
+            if diag["offline_model_available"]
+            else (
+                "Not installed (click 'Download Offline Model (~40 MB)' or switch to Online STT)"
+                if diag["vosk_installed"]
+                else "Vosk library not installed"
+            )
+        )
+        tts_line = (
+            f"OK — {diag['tts_engine']} (speed {float(diag['speech_rate']):.2f}x, "
+            f"neural={'yes' if diag['neural_tts_available'] else 'no'})"
+            if diag["tts_available"]
+            else "Unavailable"
+        )
+        lines = [
+            "ORBIT AI — Voice System Diagnostics",
+            "",
+            f"• Audio Backend (sounddevice): {'OK' if diag['sounddevice_available'] else 'Missing'}",
+            f"• Microphone: {mic_line}",
+            f"• Speaker / Output Devices: {diag['output_device_count']} detected",
+            f"• Speech Recognition Engine: {diag['stt_provider']}",
+            f"• Offline Vosk Model: {model_line}",
+            f"• Text-to-Speech (TTS): {tts_line}",
+            f"• Offline Voice Commands Ready: {'YES' if diag['offline_ready'] else 'NO — see items above'}",
+        ]
+        if not diag["input_device_count"]:
+            lines.append("\nTip: Connect a microphone and verify Windows Settings → Privacy & security → Microphone.")
+        return "\n".join(lines)
+
     def set_voice_mode(self, enabled: bool) -> None:
         """Explicitly enable or disable continuous voice conversation mode."""
         if enabled == self._voice_mode:
@@ -519,6 +599,21 @@ class VoiceController(QObject):
             return False
         if not self.audio_manager.is_available:
             self.notification_requested.emit("ERROR", "Audio capture backend (sounddevice) is unavailable.")
+            return False
+        if (
+            self.settings.stt_provider == "offline_vosk"
+            and type(self.stt_service) is SpeechToTextService
+            and not self.stt_service.is_offline_model_available()
+        ):
+            msg = (
+                "Offline Vosk speech model is not installed yet. "
+                "Open Settings -> Voice and Speech to download it (~40 MB), or switch to Online STT."
+            )
+            self.notification_requested.emit("WARNING", msg)
+            self.voice_status_changed.emit(
+                "error",
+                "Offline voice model missing — download it in Settings -> Voice and Speech.",
+            )
             return False
         if self.is_listening:
             self._logger.debug("Ignored duplicate start_listening while already recording.")

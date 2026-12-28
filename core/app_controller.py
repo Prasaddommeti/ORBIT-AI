@@ -445,6 +445,11 @@ class AppController:
             if self.settings.wake_word_enabled and self.db_manager.get_setting("wake_word_enabled") == "false":
                 self.db_manager.set_setting("wake_word_enabled", "true")
             self.db_manager.set_setting("wake_word_migrated_v9", "true")
+        if self.db_manager.get_setting("speech_rate_migrated_v051") is None:
+            saved_rate = (self.db_manager.get_setting("speech_rate") or "").strip()
+            if saved_rate in {"0.93", "0.930"}:
+                self.db_manager.set_setting("speech_rate", "1.15")
+            self.db_manager.set_setting("speech_rate_migrated_v051", "true")
         self.db_manager.set_setting("app_version", self.settings.version)
 
     def _apply_persisted_settings(self) -> None:
@@ -461,6 +466,12 @@ class AppController:
             self.settings.onboarding_completed = persisted["onboarding_completed"].lower() == "true"
         if "offline_mode_only" in persisted:
             self.settings.offline_mode_only = persisted["offline_mode_only"].lower() == "true"
+        if "auto_check_updates" in persisted:
+            self.settings.auto_check_updates = persisted["auto_check_updates"].lower() == "true"
+        if "update_remind_after" in persisted:
+            self.settings.update_remind_after = persisted["update_remind_after"].strip()
+        if "update_skipped_version" in persisted:
+            self.settings.update_skipped_version = persisted["update_skipped_version"].strip()
         if "minimize_to_tray" in persisted:
             self.settings.minimize_to_tray = persisted["minimize_to_tray"].lower() == "true"
         if "sound_effects_enabled" in persisted:
@@ -2111,7 +2122,10 @@ class AppController:
         return removed
 
     def save_ai_api_key(self, raw_key: str, provider: str = "openai") -> None:
-        self.ai_engine.save_api_key(raw_key, provider=provider)
+        cleaned = "".join((raw_key or "").strip().split())
+        if not cleaned:
+            raise ValueError("API key cannot be empty.")
+        self.ai_engine.save_api_key(cleaned, provider=provider)
         self._sync_live_wake_routing()
         label = "Gemini" if provider == "gemini" else "OpenAI"
         self._record_activity("INFO", "SECURITY", f"Saved {label} API key to Windows Credential Manager.", self._state.value)
@@ -2706,6 +2720,21 @@ class AppController:
             if offline_only and self.gemini_live.is_active:
                 self.gemini_live.stop_session("Switched to Offline Mode.")
 
+        if "auto_check_updates" in updates:
+            auto_chk = bool(updates["auto_check_updates"])
+            self.settings.auto_check_updates = auto_chk
+            self.db_manager.set_setting("auto_check_updates", str(auto_chk).lower())
+
+        if "update_remind_after" in updates:
+            remind_val = str(updates["update_remind_after"] or "").strip()
+            self.settings.update_remind_after = remind_val
+            self.db_manager.set_setting("update_remind_after", remind_val)
+
+        if "update_skipped_version" in updates:
+            skip_val = str(updates["update_skipped_version"] or "").strip()
+            self.settings.update_skipped_version = skip_val
+            self.db_manager.set_setting("update_skipped_version", skip_val)
+
         if "voice_input_enabled" in updates:
             enabled = bool(updates["voice_input_enabled"])
             self.settings.voice_input_enabled = enabled
@@ -2928,8 +2957,9 @@ class AppController:
             "voice_input_enabled": True,
             "voice_output_enabled": True,
             "wake_word_enabled": True,
-            "speech_rate": 0.93,
+            "speech_rate": 1.15,
             "speech_volume": 0.85,
+            "auto_check_updates": True,
             "mic_sensitivity": 1.0,
             "playback_tail_delay_ms": 400,
             "voice_barge_in_enabled": False,

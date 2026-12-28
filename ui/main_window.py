@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -27,7 +28,13 @@ from PySide6.QtWidgets import (
 from core.app_controller import AppController
 from core.state import STATE_METADATA, AppState
 from services.security_service import activate_window_hwnd
-from services.update_service import UpdateCheckResult, check_for_updates, download_and_verify_installer
+from services.update_service import (
+    UpdateCheckResult,
+    check_for_updates,
+    download_and_verify_installer,
+    make_remind_later_timestamp,
+    should_notify_update,
+)
 from ui.components import (
     AboutPageWidget,
     AICoreWidget,
@@ -41,6 +48,7 @@ from ui.components import (
     SettingsPageWidget,
     SidebarWidget,
     StatusPanelWidget,
+    UpdateAvailableDialog,
     VoiceVisualizerWidget,
 )
 from ui.theme import PALETTE, build_stylesheet
@@ -108,6 +116,15 @@ class MainWindow(QMainWindow):
         self._health_timer.setInterval(10000)
         self._health_timer.timeout.connect(self.controller.refresh_system_health)
 
+        self._auto_update_timer = QTimer(self)
+        self._auto_update_timer.setInterval(6 * 60 * 60 * 1000)
+        self._auto_update_timer.timeout.connect(self._maybe_run_auto_update_check)
+        self._startup_update_timer = QTimer(self)
+        self._startup_update_timer.setSingleShot(True)
+        self._startup_update_timer.setInterval(6000)
+        self._startup_update_timer.timeout.connect(self._maybe_run_auto_update_check)
+        self._is_auto_update_check = False
+
         self._build_ui(logo_path)
         self._setup_tray(logo_path)
         self._connect_signals()
@@ -118,6 +135,8 @@ class MainWindow(QMainWindow):
         )
         self._stop_speaking_shortcut.activated.connect(self.controller.stop_voice_and_ai)
         self._health_timer.start()
+        self._auto_update_timer.start()
+        self._startup_update_timer.start()
 
     def _build_ui(self, logo_path: Path) -> None:
         root = QWidget(self)
@@ -354,6 +373,7 @@ class MainWindow(QMainWindow):
         self.settings_page.test_voice_requested.connect(self.controller.voice_controller.test_voice)
         self.settings_page.preview_voice_requested.connect(self.controller.voice_controller.preview_voice)
         self.settings_page.test_microphone_requested.connect(self.controller.voice_controller.test_microphone)
+        self.settings_page.voice_diagnostics_requested.connect(self._show_voice_diagnostics)
         self.settings_page.refresh_devices_requested.connect(self._refresh_voice_hardware_lists)
         self.settings_page.download_model_requested.connect(
             self.controller.voice_controller.download_offline_model
@@ -557,17 +577,61 @@ class MainWindow(QMainWindow):
     def has_system_tray(self) -> bool:
         return self._tray_icon is not None and self._tray_icon.isVisible()
 
+    def _show_voice_diagnostics(self) -> None:
+        report = self.controller.voice_controller.format_voice_diagnostics()
+        QMessageBox.information(self, "ORBIT AI — Voice Diagnostics", report)
+
+    def _maybe_run_auto_update_check(self) -> None:
+        if getattr(self.controller, "_shutting_down", False):
+            return
+        if not bool(getattr(self.controller.settings, "auto_check_updates", True)):
+            return
+        if bool(getattr(self.controller.settings, "offline_mode_only", False)):
+            return
+        if self._update_check_thread is not None and self._update_check_thread.isRunning():
+            return
+        self._is_auto_update_check = True
+        self._start_update_check_thread()
+
     def _on_check_updates_requested(self) -> None:
         if self._update_check_thread is not None and self._update_check_thread.isRunning():
             return
+        self._is_auto_update_check = False
+        self._start_update_check_thread()
+
+    def _start_update_check_thread(self) -> None:
         thread = _UpdateCheckThread(self.controller.settings.version)
         self._update_check_thread = thread
         thread.finished_check.connect(self._on_update_check_finished)
         thread.start()
 
     def _on_update_check_finished(self, result: UpdateCheckResult) -> None:
+        is_auto = self._is_auto_update_check
+        self._is_auto_update_check = False
         self._pending_update_result = result if result.update_available else None
         self.settings_page.set_update_check_result(result)
+        if not is_auto:
+            return
+        if not should_notify_update(
+            result,
+            skipped_version=getattr(self.controller.settings, "update_skipped_version", ""),
+            remind_after=getattr(self.controller.settings, "update_remind_after", ""),
+        ):
+            return
+        self._show_update_available_dialog(result)
+
+    def _show_update_available_dialog(self, result: UpdateCheckResult) -> None:
+        dlg = UpdateAvailableDialog(
+            result=result,
+            theme=getattr(self.controller.settings, "theme", "orbit_obsidian"),
+            parent=self,
+        )
+        dlg.exec()
+        if dlg.user_action == UpdateAvailableDialog.ACTION_DOWNLOAD:
+            self._pending_update_result = result
+            self._on_download_update_requested()
+        elif dlg.user_action == UpdateAvailableDialog.ACTION_REMIND_LATER:
+            self.controller.update_settings({"update_remind_after": make_remind_later_timestamp(24)})
 
     def _on_download_update_requested(self) -> None:
         if self._pending_update_result is None or not self._pending_update_result.update_available:
@@ -577,6 +641,7 @@ class MainWindow(QMainWindow):
             "Download ORBIT AI Update",
             f"Download ORBIT AI v{self._pending_update_result.latest_version} "
             f"({self._pending_update_result.asset_name}) and verify its SHA-256 checksum?\n\n"
+            "Your API keys, conversations, settings, and databases will be preserved.\n"
             "Nothing will be installed automatically without your approval.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
@@ -593,12 +658,26 @@ class MainWindow(QMainWindow):
     def _on_update_download_finished(self, ok: bool, path: object, message: str) -> None:
         self.settings_page.set_update_download_finished(ok, message)
         if ok and path is not None:
-            QMessageBox.information(
+            installer_path = Path(str(path))
+            launch_reply = QMessageBox.question(
                 self,
-                "Update Verified",
-                f"Installer verified and saved cleanly:\n{path}\n\n"
-                "Close ORBIT AI and run the installer when you are ready to upgrade.",
+                "Update Verified — Install Now?",
+                f"Installer verified with SHA-256 and saved cleanly:\n{installer_path}\n\n"
+                "Your API keys, settings, conversations, and databases will be preserved.\n"
+                "Do you want to launch the installer now (and close ORBIT AI)?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
             )
+            if launch_reply == QMessageBox.StandardButton.Yes and installer_path.is_file() and sys.platform == "win32":
+                try:
+                    os.startfile(str(installer_path))  # type: ignore[attr-defined]
+                    self._quit_from_tray()
+                except OSError as exc:
+                    QMessageBox.warning(
+                        self,
+                        "Could Not Launch Installer",
+                        f"Run the verified installer manually from:\n{installer_path}\n\nDetails: {exc}",
+                    )
 
     def _refresh_voice_hardware_lists(self) -> None:
         vc = self.controller.voice_controller
@@ -873,6 +952,14 @@ class MainWindow(QMainWindow):
         if self._tray_icon is not None:
             self._tray_icon.hide()
         self._health_timer.stop()
+        self._auto_update_timer.stop()
+        self._startup_update_timer.stop()
+        if self._update_check_thread is not None and self._update_check_thread.isRunning():
+            self._update_check_thread.wait(1000)
+        if self._update_download_thread is not None and self._update_download_thread.isRunning():
+            self._update_download_thread.requestInterruption()
+            if not self._update_download_thread.wait(1500):
+                self._update_download_thread.finished.connect(self._update_download_thread.deleteLater)
         if self._page_transition is not None:
             self._page_transition.stop()
         self.ai_core.shutdown()

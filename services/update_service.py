@@ -5,9 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import ssl
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 from urllib.parse import urlparse
@@ -89,6 +91,43 @@ def is_allowed_download_url(url: str) -> bool:
     return host in ALLOWED_DOWNLOAD_HOSTS
 
 
+def make_remind_later_timestamp(hours: int = 24, now: datetime | None = None) -> str:
+    """Return an ISO-8601 UTC timestamp `hours` in the future for snoozing update prompts."""
+    base = now or datetime.now(timezone.utc)
+    if base.tzinfo is None:
+        base = base.replace(tzinfo=timezone.utc)
+    return (base + timedelta(hours=max(1, int(hours)))).isoformat()
+
+
+def should_notify_update(
+    result: UpdateCheckResult,
+    *,
+    skipped_version: str = "",
+    remind_after: str = "",
+    now: datetime | None = None,
+) -> bool:
+    """Return True when a background update check should notify the user."""
+    if not result.ok or not result.update_available:
+        return False
+    latest = (result.latest_version or "").strip().lstrip("vV")
+    if skipped_version and latest and latest == skipped_version.strip().lstrip("vV"):
+        return False
+    remind_raw = (remind_after or "").strip()
+    if remind_raw:
+        try:
+            target_dt = datetime.fromisoformat(remind_raw.replace("Z", "+00:00"))
+            if target_dt.tzinfo is None:
+                target_dt = target_dt.replace(tzinfo=timezone.utc)
+            current_dt = now or datetime.now(timezone.utc)
+            if current_dt.tzinfo is None:
+                current_dt = current_dt.replace(tzinfo=timezone.utc)
+            if current_dt < target_dt:
+                return False
+        except ValueError:
+            pass
+    return True
+
+
 def verify_file_sha256(file_path: Path, expected_sha256: str) -> tuple[bool, str]:
     """Compute SHA-256 of file_path and compare against expected_sha256 (case-insensitive)."""
     expected = str(expected_sha256 or "").strip().upper()
@@ -100,6 +139,16 @@ def verify_file_sha256(file_path: Path, expected_sha256: str) -> tuple[bool, str
             h.update(chunk)
     actual = h.hexdigest().upper()
     return (actual == expected), actual
+
+
+def _build_ssl_context() -> ssl.SSLContext:
+    """Build a reliable TLS context using certifi when available (critical in PyInstaller builds)."""
+    try:
+        import certifi
+
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
 
 
 def check_for_updates(
@@ -119,9 +168,13 @@ def check_for_updates(
         },
         method="GET",
     )
-    open_fn = opener or urllib.request.urlopen
     try:
-        with open_fn(req, timeout=timeout) as resp:  # type: ignore[attr-defined]
+        if opener is None:
+            ctx = _build_ssl_context()
+            resp_cm = urllib.request.urlopen(req, timeout=timeout, context=ctx)
+        else:
+            resp_cm = opener(req, timeout=timeout)  # type: ignore[operator]
+        with resp_cm as resp:  # type: ignore[attr-defined]
             data = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
@@ -224,9 +277,13 @@ def download_and_verify_installer(
         headers={"User-Agent": f"ORBIT-AI/{result.current_version}"},
         method="GET",
     )
-    open_fn = opener or urllib.request.urlopen
     try:
-        with open_fn(req, timeout=60) as resp:  # type: ignore[attr-defined]
+        if opener is None:
+            ctx = _build_ssl_context()
+            resp_cm = urllib.request.urlopen(req, timeout=60, context=ctx)
+        else:
+            resp_cm = opener(req, timeout=60)  # type: ignore[operator]
+        with resp_cm as resp:  # type: ignore[attr-defined]
             total = int(result.asset_size or resp.headers.get("Content-Length") or 0)
             downloaded = 0
             with tmp_target.open("wb") as out:

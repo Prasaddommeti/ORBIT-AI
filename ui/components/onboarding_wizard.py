@@ -60,6 +60,7 @@ class OnboardingWizardDialog(QDialog):
         self._key_tester = key_tester or self._default_key_tester
         self._test_worker: _GeminiKeyTestWorker | None = None
         self._key_verified = False
+        self._verified_model = ""
         self._offline_chosen = False
 
         settings = controller.settings  # type: ignore[attr-defined]
@@ -76,6 +77,8 @@ class OnboardingWizardDialog(QDialog):
         """Run a lightweight safe Gemini connection test using an ephemeral in-memory store."""
         from services.gemini_provider import GeminiProvider
 
+        self._verified_model = ""
+
         class _TempStore:
             def get_secret(self, _ref: str) -> str | None:
                 return api_key
@@ -88,7 +91,9 @@ class OnboardingWizardDialog(QDialog):
 
         provider = GeminiProvider(credential_store=_TempStore())
         model = getattr(self.controller.settings.ai_provider, "gemini_model", "gemini-3.5-flash-lite")  # type: ignore[attr-defined]
-        ok, message, _models = provider.test_connection(model=model)
+        ok, message = provider.test_connection(model=model)
+        if ok and getattr(provider, "last_verified_model", ""):
+            self._verified_model = provider.last_verified_model
         return ok, message
 
     def _build_ui(self) -> None:
@@ -402,7 +407,8 @@ class OnboardingWizardDialog(QDialog):
         self.toggle_key_btn.setText("Hide" if shown else "Show")
 
     def _on_test_and_save_key(self) -> None:
-        raw_key = self.api_key_input.text().strip()
+        self._verified_model = ""
+        raw_key = "".join(self.api_key_input.text().strip().split())
         if not raw_key:
             self.key_status_label.setStyleSheet(f"color: {PALETTE['warning']}; font-size: 12px;")
             self.key_status_label.setText("Please paste a Gemini API key before testing.")
@@ -421,7 +427,10 @@ class OnboardingWizardDialog(QDialog):
         if ok:
             try:
                 self.controller.save_ai_api_key(raw_key, provider="gemini")  # type: ignore[attr-defined]
-                self.controller.update_settings({"ai_provider": "gemini", "offline_mode_only": False})  # type: ignore[attr-defined]
+                settings_patch = {"ai_provider": "gemini", "offline_mode_only": False}
+                if self._verified_model:
+                    settings_patch["ai_gemini_model"] = self._verified_model
+                self.controller.update_settings(settings_patch)  # type: ignore[attr-defined]
             except Exception as exc:
                 self.key_status_label.setStyleSheet(f"color: {PALETTE['error']}; font-size: 12px;")
                 self.key_status_label.setText(f"Key verified, but failed saving to Windows Credential Manager: {exc}")

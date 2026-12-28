@@ -404,6 +404,9 @@ class AIEngine(QObject):
                     models = self.gemini_provider.list_models()
                 except AIProviderError:
                     models = []
+                verified = getattr(self.gemini_provider, "last_verified_model", "")
+                if verified and verified not in models:
+                    models.insert(0, verified)
             self.connection_tested.emit(ok, msg, models)
             return ok, msg, models
 

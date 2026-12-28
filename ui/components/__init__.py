@@ -12,6 +12,7 @@ from ui.components.settings_page import SettingsPageWidget
 from ui.components.sidebar import SidebarWidget
 from ui.components.splash_screen import OrbitSplashScreen
 from ui.components.status_panel import StatusPanelWidget
+from ui.components.update_dialog import UpdateAvailableDialog
 from ui.components.voice_visualizer import VoiceVisualizerWidget
 
 __all__ = [
@@ -28,5 +29,6 @@ __all__ = [
     "SettingsPageWidget",
     "SidebarWidget",
     "StatusPanelWidget",
+    "UpdateAvailableDialog",
     "VoiceVisualizerWidget",
 ]

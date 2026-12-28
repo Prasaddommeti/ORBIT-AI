@@ -59,6 +59,7 @@ class GeminiProvider(AIProviderInterface):
         self._client_lock = threading.RLock()
         self._cached_client: Any = None
         self._cached_api_key: str = ""
+        self.last_verified_model: str = ""
         self._logger = get_logger("gemini_provider")
 
     @property
@@ -156,8 +157,20 @@ class GeminiProvider(AIProviderInterface):
             code = getattr(exc, "code", None)
             msg = sanitize_log_message(str(getattr(exc, "message", "") or exc))
             lowered = msg.lower()
-            if code in {401, 403} or "api key not valid" in lowered or "permission" in lowered:
-                return AIAuthenticationError(f"Gemini authentication failed: {msg}")
+            if "expired" in lowered and "key" in lowered:
+                return AIAuthenticationError(
+                    "Your Gemini API key has expired. Create a new key at https://aistudio.google.com/app/apikey and save it in Settings."
+                )
+            if (
+                code in {401, 403}
+                or "api key not valid" in lowered
+                or "api_key_invalid" in lowered
+                or "invalid api key" in lowered
+                or "permission" in lowered
+            ):
+                return AIAuthenticationError(
+                    f"Gemini API key rejected ({code or 'auth error'}). Please double-check your key at https://aistudio.google.com/app/apikey. Details: {msg}"
+                )
             if code == 429 or "quota" in lowered or "rate limit" in lowered:
                 return AIRateLimitError(f"Gemini rate limit or quota exceeded: {msg}")
             if code == 404 or "not found" in lowered or "no longer available" in lowered:
@@ -170,6 +183,14 @@ class GeminiProvider(AIProviderInterface):
 
         msg_str = sanitize_log_message(str(exc))
         lowered = msg_str.lower()
+        if "expired" in lowered and "key" in lowered:
+            return AIAuthenticationError(
+                "Your Gemini API key has expired. Create a new key at https://aistudio.google.com/app/apikey."
+            )
+        if any(tok in lowered for tok in ("api_key_invalid", "api key not valid", "invalid api key")):
+            return AIAuthenticationError(
+                f"Gemini API key is invalid. Please double-check your key at https://aistudio.google.com/app/apikey. Details: {msg_str}"
+            )
         if any(tok in lowered for tok in ("connect", "timeout", "dns", "network", "ssl", "eof")):
             return AINetworkError(f"Network error contacting Google Gemini: {msg_str}")
         return AIProviderError(f"Gemini request failed: {msg_str}")
@@ -199,26 +220,65 @@ class GeminiProvider(AIProviderInterface):
                 ordered.append(name)
         return ordered
 
+    @staticmethod
+    def _pick_fallback_model(target: str, available_models: list[str]) -> str:
+        """Choose the best available Gemini chat model if the configured default is unavailable."""
+        if not available_models:
+            return target
+        if target in available_models:
+            return target
+        for rec in RECOMMENDED_GEMINI_MODELS:
+            if rec in available_models:
+                return rec
+        for name in available_models:
+            if "flash" in name.lower():
+                return name
+        return available_models[0]
+
     def test_connection(self, model: str) -> tuple[bool, str]:
-        """Verify Gemini authentication and target model availability."""
+        """Verify Gemini authentication and target model availability with smart model fallback."""
         target = self._normalize_model_name(model or DEFAULT_GEMINI_MODEL)
+        self.last_verified_model = ""
         try:
             models = self.list_models()
-            client = self._build_client()
-            client.models.generate_content(
-                model=target,
-                contents="Reply with OK.",
-                config=self._build_config(
-                    system_instruction=None,
-                    temperature=0.0,
-                    max_tokens=16,
-                    tools=None,
-                ),
-            )
-            return True, f"Google Gemini connected using '{target}' ({len(models)} chat models available)."
         except Exception as exc:
             mapped = self._map_exception(exc, target)
             return False, str(mapped)
+
+        chosen = self._pick_fallback_model(target, models)
+        candidates = [chosen]
+        for alt in models:
+            if alt != chosen and len(candidates) < 2:
+                candidates.append(alt)
+
+        client = self._build_client()
+        last_err: AIProviderError | None = None
+        for candidate in candidates:
+            try:
+                client.models.generate_content(
+                    model=candidate,
+                    contents="Reply with OK.",
+                    config=self._build_config(
+                        system_instruction=None,
+                        temperature=0.0,
+                        max_tokens=16,
+                        tools=None,
+                    ),
+                )
+                self.last_verified_model = candidate
+                if candidate != target:
+                    return (
+                        True,
+                        f"Google Gemini connected using available model '{candidate}' "
+                        f"('{target}' was unavailable for this key; {len(models)} chat models available).",
+                    )
+                return True, f"Google Gemini connected using '{candidate}' ({len(models)} chat models available)."
+            except Exception as exc:
+                mapped = self._map_exception(exc, candidate)
+                last_err = mapped
+                if not isinstance(mapped, AIModelUnavailableError):
+                    return False, str(mapped)
+        return False, str(last_err or AIProviderError("Gemini connection test failed."))
 
     @staticmethod
     def _build_config(

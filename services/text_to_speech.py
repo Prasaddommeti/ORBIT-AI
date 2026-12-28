@@ -355,7 +355,7 @@ def prepare_speech_paragraphs(text: str, max_chunk_chars: int = 420) -> list[str
     return chunks
 
 
-def build_sapi_xml(clean_text: str, pitch: int = 0, sentence_pause_ms: int = 210) -> str:
+def build_sapi_xml(clean_text: str, pitch: int = 0, sentence_pause_ms: int = 110) -> str:
     """Wrap clean text in lightweight SAPI XML for natural pauses without artificial pitch warping."""
     escaped = html.escape(clean_text, quote=False)
     paused = re.sub(
@@ -570,7 +570,7 @@ class _SapiAudioPlaybackWorker(QThread):
         voice.Volume = max(0, min(100, int(round(self.volume * 100))))
 
         # Zero pitch offset preserves natural OneCore timbre without metallic formant warping.
-        xml_payload = build_sapi_xml(chunk_text, pitch=0, sentence_pause_ms=210)
+        xml_payload = build_sapi_xml(chunk_text, pitch=0, sentence_pause_ms=110)
         try:
             voice.Speak(xml_payload, _SPF_IS_XML)
         except Exception:
@@ -1079,7 +1079,7 @@ class _SapiAudioPlaybackWorker(QThread):
                         first_tail_iter = None
 
                     if self.stream_queue is not None or remaining_chunks:
-                        pause_silence = b"\x00" * (int(round(target_sr * 0.10)) * ch * sample_width)
+                        pause_silence = b"\x00" * (int(round(target_sr * 0.04)) * ch * sample_width)
                         active_neural = use_neural
 
                         def _append_chunk_text(chunk_txt: str) -> None:
@@ -1215,7 +1215,7 @@ class TextToSpeechService(QObject):
 
         self._use_sapi_audio = False
         self._selected_voice_name = ""
-        self._rate_multiplier = 0.93
+        self._rate_multiplier = 1.15
         self._volume = 0.85
         self._output_device_name = ""
         self._utterance_seq = 0

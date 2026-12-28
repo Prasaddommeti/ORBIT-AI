@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes
+import logging
 import os
 import re
 import sys
@@ -135,7 +136,7 @@ class WindowsCredentialStore(CredentialStoreInterface):
     def get_secret(self, reference: str) -> str | None:
         if sys.platform != "win32":
             return None
-        advapi32 = ctypes.windll.advapi32
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
         advapi32.CredReadW.argtypes = [
             ctypes.wintypes.LPCWSTR,
             ctypes.wintypes.DWORD,
@@ -149,6 +150,14 @@ class WindowsCredentialStore(CredentialStoreInterface):
         target = self._target_name(reference)
         ok = advapi32.CredReadW(target, self._CRED_TYPE_GENERIC, 0, ctypes.byref(cred_ptr))
         if not ok:
+            err_code = ctypes.get_last_error()
+            # 1168 == ERROR_NOT_FOUND (normal when key has not been configured yet)
+            if err_code not in (0, 1168):
+                logging.getLogger("orbit_ai.security").warning(
+                    "Windows Credential Manager read failed for '%s' (WinError %d).",
+                    reference,
+                    err_code,
+                )
             return None
         try:
             cred = cred_ptr.contents
@@ -156,7 +165,14 @@ class WindowsCredentialStore(CredentialStoreInterface):
             if size <= 0 or not cred.CredentialBlob:
                 return None
             raw = bytes(cred.CredentialBlob[i] for i in range(size))
-            return raw.decode("utf-16-le")
+            return raw.decode("utf-16-le").strip()
+        except Exception as exc:
+            logging.getLogger("orbit_ai.security").warning(
+                "Could not decode credential '%s' from Windows Credential Manager: %s",
+                reference,
+                exc,
+            )
+            return None
         finally:
             advapi32.CredFree(cred_ptr)
 
@@ -182,11 +198,11 @@ class WindowsCredentialStore(CredentialStoreInterface):
             TargetAlias=None,
             UserName="orbit_ai",
         )
-        advapi32 = ctypes.windll.advapi32
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
         advapi32.CredWriteW.argtypes = [ctypes.POINTER(_WinCredential), ctypes.wintypes.DWORD]
         advapi32.CredWriteW.restype = ctypes.wintypes.BOOL
         if not advapi32.CredWriteW(ctypes.byref(cred), 0):
-            err_code = ctypes.windll.kernel32.GetLastError()
+            err_code = ctypes.get_last_error()
             raise OSError(
                 f"Failed to write credential to Windows Credential Manager (WinError {err_code})."
             )
@@ -194,14 +210,21 @@ class WindowsCredentialStore(CredentialStoreInterface):
     def delete_secret(self, reference: str) -> None:
         if sys.platform != "win32":
             return
-        advapi32 = ctypes.windll.advapi32
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
         advapi32.CredDeleteW.argtypes = [
             ctypes.wintypes.LPCWSTR,
             ctypes.wintypes.DWORD,
             ctypes.wintypes.DWORD,
         ]
         advapi32.CredDeleteW.restype = ctypes.wintypes.BOOL
-        advapi32.CredDeleteW(self._target_name(reference), self._CRED_TYPE_GENERIC, 0)
+        if not advapi32.CredDeleteW(self._target_name(reference), self._CRED_TYPE_GENERIC, 0):
+            err_code = ctypes.get_last_error()
+            if err_code not in (0, 1168):
+                logging.getLogger("orbit_ai.security").warning(
+                    "Windows Credential Manager delete failed for '%s' (WinError %d).",
+                    reference,
+                    err_code,
+                )
 
 
 class SingleInstanceGuard:

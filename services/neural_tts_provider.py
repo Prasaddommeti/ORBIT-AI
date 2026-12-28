@@ -195,7 +195,7 @@ if miniaudio is not None:
                     self._eof = True
                     break
                 try:
-                    item = self._q.get(timeout=0.05)
+                    item = self._q.get(timeout=0.02)
                 except queue.Empty:
                     continue
                 if item is None:
@@ -506,7 +506,7 @@ class EdgeNeuralTTSProvider:
         self,
         text: str,
         voice_id: str = DEFAULT_NEURAL_VOICE_ID,
-        rate_multiplier: float = 0.93,
+        rate_multiplier: float = 1.15,
         stop_event: threading.Event | None = None,
         timeout_seconds: float = 5.5,
     ) -> Iterator[tuple[bytes, int]]:
@@ -542,7 +542,7 @@ class EdgeNeuralTTSProvider:
                 fut.cancel()
                 raise TimeoutError("Edge TTS streaming timed out before first audio chunk.")
             try:
-                item = mp3_q.get(timeout=0.05)
+                item = mp3_q.get(timeout=0.02)
                 if item is None:
                     if err_box[0] is not None:
                         raise err_box[0]
@@ -571,8 +571,8 @@ class EdgeNeuralTTSProvider:
                 continue
             if not emitted_first:
                 lead_buf.extend(pcm_bytes)
-                # Coalesce pure encoder lead-in silence up to 200 ms max so first chunk starts fast with real audio
-                if max((abs(s) for s in pcm_arr), default=0) < 12 and len(lead_buf) < 9600:
+                # Coalesce pure encoder lead-in silence up to 100 ms max so first chunk starts fast with real audio
+                if max((abs(s) for s in pcm_arr), default=0) < 12 and len(lead_buf) < 4800:
                     continue
                 out_first = bytes(lead_buf)
                 lead_buf.clear()
@@ -620,7 +620,7 @@ class EdgeNeuralTTSProvider:
         self,
         text: str,
         voice_id: str = DEFAULT_NEURAL_VOICE_ID,
-        rate_multiplier: float = 0.93,
+        rate_multiplier: float = 1.15,
         stop_event: threading.Event | None = None,
         timeout_seconds: float = 5.5,
     ) -> tuple[bytes, int]:
@@ -671,7 +671,7 @@ class EdgeNeuralTTSProvider:
         self,
         text: str,
         voice_id: str = DEFAULT_NEURAL_VOICE_ID,
-        rate_multiplier: float = 0.93,
+        rate_multiplier: float = 1.15,
         target_sr: int = 48000,
         stop_event: threading.Event | None = None,
         timeout_seconds: float = 5.5,

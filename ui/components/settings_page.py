@@ -73,6 +73,7 @@ class SettingsPageWidget(QWidget):
     test_voice_requested = Signal()
     preview_voice_requested = Signal(str)
     test_microphone_requested = Signal()
+    voice_diagnostics_requested = Signal()
     refresh_devices_requested = Signal()
     download_model_requested = Signal()
     save_api_key_requested = Signal(str, str)  # (provider, raw_key)
@@ -652,7 +653,7 @@ class SettingsPageWidget(QWidget):
         self.speed_slider = QSlider(Qt.Orientation.Horizontal)
         self.speed_slider.setRange(50, 200)
         self.speed_slider.setSingleStep(5)
-        self.speed_value_label = QLabel("0.93x")
+        self.speed_value_label = QLabel("1.15x")
         self.speed_value_label.setStyleSheet(f"color: {PALETTE['cyan']}; font-weight: 600; min-width: 48px;")
         self.speed_slider.valueChanged.connect(self._on_speed_preview)
         self.speed_slider.sliderReleased.connect(self._commit_speed)
@@ -684,12 +685,17 @@ class SettingsPageWidget(QWidget):
         self.test_voice_btn.setObjectName("PrimaryButton")
         self.test_voice_btn.clicked.connect(self.test_voice_requested.emit)
 
+        self.voice_diag_btn = QPushButton("Voice Diagnostics")
+        self.voice_diag_btn.setObjectName("SecondaryIconButton")
+        self.voice_diag_btn.clicked.connect(self.voice_diagnostics_requested.emit)
+
         self.voice_test_status = QLabel("Ready for hardware test.")
         self.voice_test_status.setObjectName("SecondaryText")
         self.voice_test_status.setWordWrap(True)
 
         test_row.addWidget(self.test_mic_btn)
         test_row.addWidget(self.test_voice_btn)
+        test_row.addWidget(self.voice_diag_btn)
         test_row.addWidget(self.voice_test_status, stretch=1)
         voice_layout.addLayout(test_row)
 
@@ -880,6 +886,14 @@ class SettingsPageWidget(QWidget):
         card, c_layout = self._make_card("SOFTWARE UPDATES (GITHUB RELEASES)")
         self._add_info_row(c_layout, "Installed Version", f"v{public_settings.get('version', APP_VERSION)}")
 
+        self.auto_check_updates_checkbox = QCheckBox(
+            "Automatically check GitHub Releases for new stable updates in the background"
+        )
+        self.auto_check_updates_checkbox.toggled.connect(
+            lambda checked: self._emit_update({"auto_check_updates": bool(checked)})
+        )
+        c_layout.addWidget(self.auto_check_updates_checkbox)
+
         self.update_status_label = QLabel("Click 'Check for Updates' to check GitHub Releases for a newer version.")
         self.update_status_label.setObjectName("SecondaryText")
         self.update_status_label.setWordWrap(True)
@@ -920,8 +934,8 @@ class SettingsPageWidget(QWidget):
         c_layout.addWidget(self.update_notes_view)
 
         sec_note = QLabel(
-            "Security: ORBIT AI never downloads or installs updates automatically. "
-            "Automatic downloads require a verified SHA-256 checksum before saving."
+            "Security: ORBIT AI may notify you about new stable releases, but never downloads or installs updates "
+            "without your approval. Automatic downloads require a verified SHA-256 checksum before saving."
         )
         sec_note.setStyleSheet(f"color: {PALETTE['text_muted']}; font-size: 11px;")
         sec_note.setWordWrap(True)
@@ -1153,6 +1167,7 @@ class SettingsPageWidget(QWidget):
             self.sound_checkbox.setChecked(bool(public_settings.get("sound_effects_enabled", True)))
             self.animations_checkbox.setChecked(bool(public_settings.get("animations_enabled", True)))
             self.offline_mode_checkbox.setChecked(bool(public_settings.get("offline_mode_only", False)))
+            self.auto_check_updates_checkbox.setChecked(bool(public_settings.get("auto_check_updates", True)))
 
             self.voice_input_checkbox.setChecked(bool(public_settings.get("voice_input_enabled", True)))
             self.voice_output_checkbox.setChecked(bool(public_settings.get("voice_output_enabled", True)))
@@ -1186,7 +1201,7 @@ class SettingsPageWidget(QWidget):
             if lv_idx >= 0:
                 self.live_voice_combo.setCurrentIndex(lv_idx)
 
-            rate = float(public_settings.get("speech_rate", 0.93))
+            rate = float(public_settings.get("speech_rate", 1.15))
             self.speed_slider.setValue(int(round(rate * 100)))
             self.speed_value_label.setText(f"{rate:.2f}x")
 
@@ -1380,7 +1395,7 @@ class SettingsPageWidget(QWidget):
             self._emit_update({"ai_gemini_model": text.strip()})
 
     def _on_save_gemini_key(self) -> None:
-        key = self.gemini_key_edit.text().strip()
+        key = "".join(self.gemini_key_edit.text().strip().split())
         if not key:
             QMessageBox.warning(self, "Gemini API Key", "Enter a non-empty Gemini API key before saving.")
             return
@@ -1392,7 +1407,7 @@ class SettingsPageWidget(QWidget):
         self.clear_api_key_requested.emit("gemini")
 
     def _on_save_api_key(self) -> None:
-        key = self.api_key_edit.text().strip()
+        key = "".join(self.api_key_edit.text().strip().split())
         if not key:
             QMessageBox.warning(self, "API Key", "Enter a non-empty API key before saving.")
             return
@@ -1404,6 +1419,12 @@ class SettingsPageWidget(QWidget):
         self.clear_api_key_requested.emit("openai")
 
     def _on_test_ai_clicked(self) -> None:
+        if self.gemini_key_edit.text().strip() or self.api_key_edit.text().strip():
+            self.ai_connection_status.setStyleSheet(f"color: {PALETTE['warning']}; font-size: 12px;")
+            self.ai_connection_status.setText(
+                "You have an unsaved API key in the input field. Click 'Save Key' first, then click 'Test AI Connection'."
+            )
+            return
         self.test_ai_btn.setEnabled(False)
         self.ai_connection_status.setStyleSheet(f"color: {PALETTE['cyan']}; font-size: 12px;")
         self.ai_connection_status.setText("Testing configured AI provider...")

@@ -62,7 +62,8 @@ def test_voice_ranking_prefers_onecore_warm_female_then_soft_male() -> None:
 
 def test_default_speech_rate_within_calm_range(tmp_path) -> None:
     settings = load_settings(data_dir=tmp_path / "cfg", create_dirs=False)
-    assert 0.90 <= settings.speech_rate <= 0.95
+    assert settings.speech_rate == 1.15
+    assert 1.10 <= settings.speech_rate <= 1.25
 
 
 def test_sapi_native_format_selection_and_soft_envelope() -> None:

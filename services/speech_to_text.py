@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import ssl
 import threading
 import time
 import urllib.request
@@ -510,6 +511,25 @@ class SpeechToTextService:
             for child in sorted(self.models_dir.iterdir()):
                 if child.is_dir() and self._looks_like_vosk_model(child):
                     return child
+
+        # Also check optional bundled models directory next to frozen executable / repo root
+        import sys as _sys
+
+        bundled_roots = [
+            Path(getattr(_sys, "_MEIPASS", "")) / "models",
+            Path(_sys.executable).resolve().parent / "models",
+        ]
+        for root in bundled_roots:
+            try:
+                if root.is_dir():
+                    cand = root / DEFAULT_VOSK_MODEL_NAME
+                    if self._looks_like_vosk_model(cand):
+                        return cand
+                    for child in sorted(root.iterdir()):
+                        if child.is_dir() and self._looks_like_vosk_model(child):
+                            return child
+            except OSError:
+                continue
         return None
 
     @staticmethod
@@ -525,28 +545,62 @@ class SpeechToTextService:
         """Return True if a local offline Vosk model is installed."""
         return vosk is not None and self.find_offline_model_dir() is not None
 
+    @staticmethod
+    def _build_ssl_context() -> ssl.SSLContext:
+        """Build a reliable TLS context using certifi when available (critical in PyInstaller builds)."""
+        try:
+            import certifi
+
+            return ssl.create_default_context(cafile=certifi.where())
+        except Exception:
+            return ssl.create_default_context()
+
     def download_default_offline_model(
         self,
         progress_callback: Callable[[int], None] | None = None,
+        timeout: float = 30.0,
     ) -> Path:
-        """Download and extract the lightweight (~40 MB) English Vosk model into models_dir."""
+        """Download and safely extract the lightweight (~40 MB) English Vosk model into models_dir."""
         self.models_dir.mkdir(parents=True, exist_ok=True)
         existing = self.find_offline_model_dir()
         if existing is not None:
             return existing
 
-        archive_path = self.models_dir / f"{DEFAULT_VOSK_MODEL_NAME}.zip"
+        archive_path = self.models_dir / f"{DEFAULT_VOSK_MODEL_NAME}.zip.downloading"
         self._logger.info("Downloading offline Vosk speech model to %s", self.models_dir)
-
-        def _report(block_num: int, block_size: int, total_size: int) -> None:
-            if progress_callback is not None and total_size > 0:
-                pct = min(100, int((block_num * block_size * 100) / total_size))
-                progress_callback(pct)
+        ssl_ctx = self._build_ssl_context()
+        req = urllib.request.Request(
+            DEFAULT_VOSK_MODEL_URL,
+            headers={"User-Agent": "ORBIT-AI/0.5.1"},
+            method="GET",
+        )
 
         try:
-            urllib.request.urlretrieve(DEFAULT_VOSK_MODEL_URL, archive_path, reporthook=_report)
+            with urllib.request.urlopen(req, timeout=timeout, context=ssl_ctx) as resp:
+                total_size = int(resp.headers.get("Content-Length") or 0)
+                downloaded = 0
+                with archive_path.open("wb") as out:
+                    while True:
+                        chunk = resp.read(256 * 1024)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+                        downloaded += len(chunk)
+                        if progress_callback is not None and total_size > 0:
+                            progress_callback(min(100, int((downloaded * 100) / total_size)))
+
+            base_resolved = self.models_dir.resolve()
             with zipfile.ZipFile(archive_path, "r") as zf:
-                zf.extractall(self.models_dir)
+                for member in zf.infolist():
+                    target = (base_resolved / member.filename).resolve()
+                    if not target.is_relative_to(base_resolved):
+                        raise RuntimeError(f"Blocked unsafe archive path in Vosk model: {member.filename}")
+                zf.extractall(base_resolved)
+        except Exception as exc:
+            raise RuntimeError(
+                f"Could not download offline Vosk speech model ({exc}). "
+                "Check your internet connection or firewall and try again."
+            ) from exc
         finally:
             if archive_path.exists():
                 archive_path.unlink(missing_ok=True)
@@ -554,6 +608,8 @@ class SpeechToTextService:
         installed = self.find_offline_model_dir()
         if installed is None:
             raise RuntimeError("Vosk model archive extracted, but model files were not found.")
+        if progress_callback is not None:
+            progress_callback(100)
         return installed
 
     def transcribe(

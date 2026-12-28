@@ -186,7 +186,7 @@ def test_categorized_settings_and_restore_defaults_preserves_secrets(
 
         ctrl.restore_default_settings()
         assert ctrl.settings.theme == "orbit_obsidian"
-        assert ctrl.settings.speech_rate == 0.93
+        assert ctrl.settings.speech_rate == 1.15
         assert ctrl.settings.launch_on_startup is False
         assert ctrl.settings.start_minimized_to_tray is False
         assert ctrl.settings.offline_mode_only is False

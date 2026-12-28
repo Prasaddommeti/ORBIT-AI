@@ -8,7 +8,7 @@ from pathlib import Path
 
 APP_NAME = "ORBIT AI"
 APP_TAGLINE = "Your AI. Your Desktop. Your Universe."
-APP_VERSION = "0.5.0"
+APP_VERSION = "0.5.1"
 APP_IDENTIFIER = "OrbitAI.DesktopAssistant"
 DEFAULT_THEME = "orbit_obsidian"
 AVAILABLE_THEMES = ("orbit_obsidian", "orbit_burgundy", "dark_orbital", "midnight_cyan", "deep_cobalt")
@@ -77,13 +77,16 @@ class AppSettings:
     minimize_to_tray: bool = False
     onboarding_completed: bool = False
     offline_mode_only: bool = False
+    auto_check_updates: bool = True
+    update_remind_after: str = ""
+    update_skipped_version: str = ""
     sound_effects_enabled: bool = True
     animations_enabled: bool = True
     voice_input_enabled: bool = True
     voice_output_enabled: bool = True
     wake_word_enabled: bool = True
     voice_name: str = ""
-    speech_rate: float = 0.93
+    speech_rate: float = 1.15
     speech_volume: float = 0.85
     microphone_device_id: str = ""
     audio_output_device_id: str = ""
@@ -179,6 +182,9 @@ class AppSettings:
             "minimize_to_tray": self.minimize_to_tray,
             "onboarding_completed": self.onboarding_completed,
             "offline_mode_only": self.offline_mode_only,
+            "auto_check_updates": self.auto_check_updates,
+            "update_remind_after": self.update_remind_after,
+            "update_skipped_version": self.update_skipped_version,
             "sound_effects_enabled": self.sound_effects_enabled,
             "animations_enabled": self.animations_enabled,
             "voice_input_enabled": self.voice_input_enabled,
