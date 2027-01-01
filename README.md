@@ -2,9 +2,9 @@
 
 **Tagline:** *Your AI. Your Desktop. Your Universe.*
 
-**ORBIT AI** (`v0.5.1`) is a native Windows 10 / Windows 11 desktop AI assistant built with Python, **PySide6 (Qt6)**, and **SQLite**. It combines a futuristic holographic interface matching the official black, white, purple-to-gold **Orbit AI** brand, a beginner-friendly **first-launch onboarding & Easy Gemini Setup wizard**, offline-first **"Hey ORBIT"** wake-word detection, real-time **Gemini Live** voice conversation + offline Vosk/SAPI fallback, hybrid cloud/local AI reasoning led by **Google Gemini**, Windows desktop automation, persistent user-approved memory, automatic & manual SHA-256 verified GitHub update checks, and strict security boundaries.
+**ORBIT AI** (`v0.5.3`) is a native Windows 10 / Windows 11 desktop AI assistant built with Python, **PySide6 (Qt6)**, and **SQLite**. It combines a futuristic holographic interface matching the official black, white, purple-to-gold **Orbit AI** brand, a beginner-friendly **first-launch onboarding & Easy Gemini Setup wizard**, offline-first **"Hey ORBIT"** wake-word detection, real-time **Gemini Live** voice conversation + offline Vosk/SAPI fallback, hybrid cloud/local AI reasoning led by **Google Gemini**, Windows desktop automation, persistent user-approved memory, automatic & manual SHA-256 verified manifest/GitHub update checks, and strict security boundaries.
 
-> **Project Status:** `v0.5.1` builds on `v0.5.0` with a fixed Gemini API onboarding flow and smart model fallback, faster **`1.15x`** default speaking speed and reduced TTS latency, **Voice Diagnostics**, hardened TLS/zip-slip protection for offline Vosk and update downloads, and automatic background update notifications (with **Remind Me Later** and explicit user approval) while preserving all existing modules and user data.
+> **Project Status:** `v0.5.3` (pre-build release preparation) combines the `v0.5.2` Windows keyboard, mouse, focus, browser verification, and PowerShell automation upgrades with the separate-manifest in-app updater, Chrome-like background update checks and user-approved install/rollback, strict per-hop manifest redirect origin pinning, and enforced `min_supported_version` checks — while preserving all existing features, Gemini integration, voice/TTS, and wake word.
 
 ---
 
@@ -46,7 +46,7 @@
 #### Step 3 — Optional Windows Startup & Privacy
 ![ORBIT AI Onboarding Startup and Privacy](docs/images/onboarding-startup.png)
 
-### Categorized Settings (`v0.5.1`)
+### Categorized Settings (`v0.5.3`)
 
 #### General — Welcome Guide & Restore Defaults
 ![ORBIT AI Settings General](docs/images/settings-general.png)
@@ -89,14 +89,14 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for full component and state-ma
 
 ### Option A — Download Windows Installer (No Python Required)
 
-1. Download **`ORBIT-AI-Setup-0.5.1-win64.exe`** from [GitHub Releases](https://github.com/Prasaddommeti/ORBIT-AI/releases) (previous releases `v0.4.0`, `v0.4.1`, and `v0.5.0` remain available separately).
-2. *(Recommended)* Verify the SHA-256 checksum matches the `v0.5.1` release checksum published on GitHub Releases:
+1. Download **`ORBIT-AI-Setup-0.5.3-win64.exe`** from [GitHub Releases](https://github.com/Prasaddommeti/ORBIT-AI/releases) once built and published (previous releases `v0.4.0`, `v0.4.1`, `v0.5.0`, `v0.5.1`, and `v0.5.2` remain available separately).
+2. *(Recommended)* Verify the SHA-256 checksum matches the `v0.5.3` release checksum published alongside the installer:
    ```powershell
-   Get-FileHash .\ORBIT-AI-Setup-0.5.1-win64.exe -Algorithm SHA256
+   Get-FileHash .\ORBIT-AI-Setup-0.5.3-win64.exe -Algorithm SHA256
    ```
-   Expected SHA-256 for `v0.5.1`:
+   Expected SHA-256 for `v0.5.3`:
    ```text
-   8598E9A667BED97CEE6A515D8655BD1518D25D374FE63ABA1C2FC6FAC8665AB3
+   216E1CEBFEC8C2EA9FC7426D8D9C2BAD652AF30000A124BD60514924312D26C4
    ```
 3. Run the installer — it installs cleanly per user into `%LOCALAPPDATA%\Programs\ORBIT AI` without requiring Administrator privileges, creates Start Menu and optional Desktop shortcuts with the official ORBIT AI icon, and preserves your `%LOCALAPPDATA%\ORBIT-AI` database, credentials, memories, logs, and Vosk models during upgrades and uninstalls.
 4. **First-Launch Welcome Wizard:** On first start, the guided 4-step onboarding wizard helps you:
@@ -193,9 +193,9 @@ ORBIT AI uses **offline Vosk** speech recognition by default so microphone audio
 
 ---
 
-## Settings Categories & Updates (`v0.5.1`)
+## Settings Categories & Updates (`v0.5.3`)
 
-Settings are organized into 9 categories: **General** (reopen Welcome Guide, restore defaults while preserving keys/chats/memories), **AI Providers** (Gemini, OpenAI-compatible, Ollama, Show/Hide key fields, Offline Mode Only), **Voice and Speech** (including **`1.15x`** default speed and **Voice Diagnostics**), **Appearance** (`ORBIT Obsidian (Official)` default plus 4 optional themes), **Desktop Automation**, **Privacy and Security**, **Startup** (optional HKCU Run auto-launch + Start minimized to tray), **Updates** (automatic background + manual GitHub Releases checks with in-app notification, **Remind Me Later** snooze, release notes preview, and mandatory SHA-256 verification before saving any downloaded installer), and **About ORBIT AI**.
+Settings are organized into 9 categories: **General** (reopen Welcome Guide, restore defaults while preserving keys/chats/memories), **AI Providers** (Gemini, OpenAI-compatible, Ollama, Show/Hide key fields, Offline Mode Only), **Voice and Speech** (including **`1.15x`** default speed and **Voice Diagnostics**), **Appearance** (`ORBIT Obsidian (Official)` default plus 4 optional themes), **Desktop Automation**, **Privacy and Security**, **Startup** (optional HKCU Run auto-launch + Start minimized to tray), **Updates** (startup & periodic background checks via separate HTTPS manifest or GitHub Releases, non-intrusive **Update Now** / **Remind Me Later** banner, native notification, per-hop redirect validation, `min_supported_version` enforcement, exact byte-size + SHA-256 verification, user-approved installation, and automatic backup/rollback), and **About ORBIT AI**.
 
 ## Windows Auto-Startup, Offline vs. Online & Chat Guide
 

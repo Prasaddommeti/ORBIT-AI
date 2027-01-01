@@ -285,8 +285,13 @@ def test_gemini_live_waits_for_audio_drain_plus_tail_and_suppresses_interrupted_
 
     # Now hardware buffer finishes playing -> enters PLAYBACK_FINISHING for 200 ms, then resumes LISTENING
     created_players[0].simulate_natural_drain()
-    QTest.qWait(50)
-    QApplication.processEvents()
+    for _ in range(15):
+        QApplication.processEvents()
+        if svc.audio_phase == AudioPhase.PLAYBACK_FINISHING and any(
+            p == "playback_finishing" for p, _ in phases
+        ):
+            break
+        QTest.qWait(10)
     assert svc.audio_phase == AudioPhase.PLAYBACK_FINISHING
     assert any(p == "playback_finishing" for p, _ in phases)
 

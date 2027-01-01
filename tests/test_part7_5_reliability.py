@@ -296,7 +296,10 @@ def test_10_to_12_quickfixe_port_detection_reuse_and_localhost_honesty(tmp_path:
         httpd.shutdown()
         httpd.server_close()
 
-    res_launch = tps.run_project("QuickFixe", wait_sec=0.6)
+    with patch("services.terminal_project_service._probe_local_port", return_value=False), patch.object(
+        TerminalProjectService, "_find_running_project_processes", return_value=[]
+    ):
+        res_launch = tps.run_project("QuickFixe", wait_sec=0.6)
     assert res_launch.success is True
     assert res_launch.details["already_running"] is False
     assert res_launch.details["action_status"] == "ACTION_SENT_NOT_VERIFIED"

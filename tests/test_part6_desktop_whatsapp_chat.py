@@ -167,7 +167,10 @@ class _FakeProc:
 # ---------------------------------------------------------------------------
 
 
-def test_dynamic_project_discovery_terminal_run_and_scroll(tmp_path: Path) -> None:
+def test_dynamic_project_discovery_terminal_run_and_scroll(tmp_path: Path, monkeypatch: Any) -> None:
+    # Isolate from any real host dev servers listening on common ports (e.g. 5173/5174)
+    monkeypatch.setattr("services.terminal_project_service._probe_local_port", lambda *_a, **_kw: False)
+    monkeypatch.setattr(TerminalProjectService, "_find_running_project_processes", lambda *_a, **_kw: [])
     # Create an isolated Vite/React sample project dynamically without hardcoded path assumptions
     proj_dir = tmp_path / "workspace" / "QuickFixe"
     proj_dir.mkdir(parents=True)

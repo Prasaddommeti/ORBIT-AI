@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -31,9 +32,13 @@ from services.security_service import activate_window_hwnd
 from services.update_service import (
     UpdateCheckResult,
     check_for_updates,
+    check_manifest_for_updates,
     download_and_verify_installer,
+    find_verified_staged_update,
+    launch_updater_handoff,
     make_remind_later_timestamp,
     should_notify_update,
+    stage_installer_update_script,
 )
 from ui.components import (
     AboutPageWidget,
@@ -57,28 +62,56 @@ from ui.theme import PALETTE, build_stylesheet
 class _UpdateCheckThread(QThread):
     finished_check = Signal(object)
 
-    def __init__(self, current_version: str) -> None:
+    def __init__(
+        self,
+        current_version: str,
+        manifest_url: str = "",
+        allowed_hosts: frozenset[str] | None = None,
+    ) -> None:
         super().__init__()
         self._current_version = current_version
+        self._manifest_url = manifest_url.strip()
+        self._allowed_hosts = allowed_hosts
 
     def run(self) -> None:
-        self.finished_check.emit(check_for_updates(self._current_version))
+        if self._manifest_url:
+            res = check_manifest_for_updates(
+                self._current_version,
+                self._manifest_url,
+                allowed_hosts=self._allowed_hosts,
+            )
+        else:
+            res = check_for_updates(self._current_version)
+        self.finished_check.emit(res)
 
 
 class _UpdateDownloadThread(QThread):
     progress = Signal(int)
     finished_download = Signal(bool, object, str)
 
-    def __init__(self, result: UpdateCheckResult, dest_dir: Path) -> None:
+    def __init__(
+        self,
+        result: UpdateCheckResult,
+        dest_dir: Path,
+        allowed_hosts: frozenset[str] | None = None,
+    ) -> None:
         super().__init__()
         self._result = result
         self._dest_dir = dest_dir
+        self._allowed_hosts = allowed_hosts
+        self._cancel_event = threading.Event()
+
+    def requestInterruption(self) -> None:  # noqa: N802
+        self._cancel_event.set()
+        super().requestInterruption()
 
     def run(self) -> None:
         ok, path, msg = download_and_verify_installer(
             self._result,
             self._dest_dir,
             progress_cb=self.progress.emit,
+            cancel_event=self._cancel_event,
+            allowed_hosts=self._allowed_hosts,
         )
         self.finished_download.emit(ok, path, msg)
 
@@ -124,6 +157,8 @@ class MainWindow(QMainWindow):
         self._startup_update_timer.setInterval(6000)
         self._startup_update_timer.timeout.connect(self._maybe_run_auto_update_check)
         self._is_auto_update_check = False
+        self._staged_update_path: Path | None = None
+        self._is_bg_update_download = False
 
         self._build_ui(logo_path)
         self._setup_tray(logo_path)
@@ -148,6 +183,11 @@ class MainWindow(QMainWindow):
         root_layout.setSpacing(0)
 
         root_layout.addWidget(self._build_header(logo_path))
+
+        # Non-intrusive Chrome-like automatic update banner (hidden until update available)
+        self.update_banner = self._build_update_banner()
+        self.update_banner.setVisible(False)
+        root_layout.addWidget(self.update_banner)
 
         self.execution_overlay = ExecutionOverlayBar(self)
         self.floating_hud = FloatingAgentHUD()
@@ -219,6 +259,39 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.header_settings_btn)
 
         return header
+
+    def _build_update_banner(self) -> QFrame:
+        banner = QFrame(self)
+        banner.setObjectName("UpdateBanner")
+        banner.setStyleSheet(
+            "QFrame#UpdateBanner { background-color: #16111f; border-bottom: 1px solid #81349A; }"
+        )
+        b_layout = QHBoxLayout(banner)
+        b_layout.setContentsMargins(18, 6, 18, 6)
+        b_layout.setSpacing(10)
+
+        self.update_banner_label = QLabel("")
+        self.update_banner_label.setStyleSheet("color: #DFB148; font-size: 12px; font-weight: 600;")
+        b_layout.addWidget(self.update_banner_label, stretch=1)
+
+        self.update_now_btn = QPushButton("Update Now")
+        self.update_now_btn.setObjectName("PrimaryButton")
+        self.update_now_btn.clicked.connect(self._on_banner_update_now)
+        b_layout.addWidget(self.update_now_btn)
+
+        self.update_remind_btn = QPushButton("Remind Me Later")
+        self.update_remind_btn.setObjectName("SecondaryIconButton")
+        self.update_remind_btn.clicked.connect(self._on_banner_remind_later)
+        b_layout.addWidget(self.update_remind_btn)
+
+        self.update_banner_close_btn = QPushButton("×")
+        self.update_banner_close_btn.setObjectName("SecondaryIconButton")
+        self.update_banner_close_btn.setFixedWidth(28)
+        self.update_banner_close_btn.setToolTip("Dismiss banner")
+        self.update_banner_close_btn.clicked.connect(lambda: self.update_banner.setVisible(False))
+        b_layout.addWidget(self.update_banner_close_btn)
+
+        return banner
 
     def _build_pages(self) -> None:
         # 1. Dashboard page (AI Core + Conversation Preview + Command Bar + Quick Actions + Health/Activity)
@@ -387,6 +460,7 @@ class MainWindow(QMainWindow):
         self.settings_page.restore_defaults_requested.connect(self.controller.restore_default_settings)
         self.settings_page.check_updates_requested.connect(self._on_check_updates_requested)
         self.settings_page.download_update_requested.connect(self._on_download_update_requested)
+        self.about_page.check_updates_requested.connect(self._on_check_updates_requested)
         self.settings_page.open_about_requested.connect(lambda: self.navigate_to("about"))
         self._update_check_thread: _UpdateCheckThread | None = None
         self._update_download_thread: _UpdateDownloadThread | None = None
@@ -599,11 +673,61 @@ class MainWindow(QMainWindow):
         self._is_auto_update_check = False
         self._start_update_check_thread()
 
+    def _parse_allowed_update_hosts(self) -> frozenset[str] | None:
+        raw = str(getattr(self.controller.settings, "update_allowed_hosts", "") or "").strip()
+        if not raw:
+            return None
+        hosts = frozenset(h.strip().lower() for h in raw.split(",") if h.strip())
+        return hosts or None
+
+    def _effective_update_allowed_hosts(self) -> frozenset[str] | None:
+        from urllib.parse import urlparse
+
+        explicit = self._parse_allowed_update_hosts()
+        if explicit is not None:
+            return explicit
+        manifest_url = str(getattr(self.controller.settings, "update_manifest_url", "") or "").strip()
+        if manifest_url:
+            m_host = (urlparse(manifest_url).hostname or "").lower()
+            if m_host:
+                return frozenset({m_host})
+        return None
+
     def _start_update_check_thread(self) -> None:
-        thread = _UpdateCheckThread(self.controller.settings.version)
+        manifest_url = str(getattr(self.controller.settings, "update_manifest_url", "") or "").strip()
+        thread = _UpdateCheckThread(
+            self.controller.settings.version,
+            manifest_url=manifest_url,
+            allowed_hosts=self._parse_allowed_update_hosts(),
+        )
         self._update_check_thread = thread
         thread.finished_check.connect(self._on_update_check_finished)
         thread.start()
+
+    def _notify_native_update(self, result: UpdateCheckResult, *, ready: bool = False) -> None:
+        """Show a native Windows system tray notification when a new update is discovered or staged."""
+        if self._tray_icon is not None and self._tray_icon.isVisible():
+            title = (
+                f"{self.controller.settings.app_name} Update Ready"
+                if ready
+                else f"{self.controller.settings.app_name} Update Available"
+            )
+            body = (
+                f"v{result.latest_version} is downloaded and SHA-256 verified. Click Update Now to install & restart."
+                if ready
+                else f"Version v{result.latest_version} is available (installed v{result.current_version})."
+            )
+            self._tray_icon.showMessage(
+                title,
+                body,
+                QSystemTrayIcon.MessageIcon.Information,
+                6000,
+            )
+
+    def _show_update_banner(self, message: str, *, allow_update_now: bool = True) -> None:
+        self.update_banner_label.setText(message)
+        self.update_now_btn.setEnabled(allow_update_now)
+        self.update_banner.setVisible(True)
 
     def _on_update_check_finished(self, result: UpdateCheckResult) -> None:
         is_auto = self._is_auto_update_check
@@ -612,11 +736,54 @@ class MainWindow(QMainWindow):
         self.settings_page.set_update_check_result(result)
         if not is_auto:
             return
+        # Never interrupt the user on offline/network errors during background checks
+        if not result.ok:
+            return
         if not should_notify_update(
             result,
             skipped_version=getattr(self.controller.settings, "update_skipped_version", ""),
             remind_after=getattr(self.controller.settings, "update_remind_after", ""),
         ):
+            return
+
+        dest = self.controller.settings.data_dir / "updates"
+        staged = find_verified_staged_update(result, dest)
+        if staged is not None:
+            self._staged_update_path = staged
+            self._show_update_banner(
+                f"ORBIT AI v{result.latest_version} is verified and ready — click Update Now to install & restart."
+            )
+            self._notify_native_update(result, ready=True)
+            return
+
+        self._show_update_banner(
+            f"ORBIT AI v{result.latest_version} is available (installed v{result.current_version})."
+        )
+        self._notify_native_update(result, ready=False)
+
+        # Chrome-like background download (NEVER installs without explicit user approval!)
+        can_bg_dl = (
+            bool(getattr(self.controller.settings, "auto_download_updates", True))
+            and not bool(getattr(self.controller.settings, "offline_mode_only", False))
+            and bool(result.asset_url)
+            and len((result.expected_sha256 or "").strip()) == 64
+        )
+        if can_bg_dl and not (self._update_download_thread is not None and self._update_download_thread.isRunning()):
+            self._start_update_download(result, background=True)
+
+    def _on_banner_remind_later(self) -> None:
+        self.update_banner.setVisible(False)
+        self.controller.update_settings({"update_remind_after": make_remind_later_timestamp(24)})
+
+    def _on_banner_update_now(self) -> None:
+        result = self._pending_update_result
+        if result is None or not result.update_available:
+            return
+        dest = self.controller.settings.data_dir / "updates"
+        staged = self._staged_update_path or find_verified_staged_update(result, dest)
+        if staged is not None and find_verified_staged_update(result, dest) is not None:
+            self._staged_update_path = staged
+            self._prompt_install_verified_update(staged, result)
             return
         self._show_update_available_dialog(result)
 
@@ -631,16 +798,26 @@ class MainWindow(QMainWindow):
             self._pending_update_result = result
             self._on_download_update_requested()
         elif dlg.user_action == UpdateAvailableDialog.ACTION_REMIND_LATER:
-            self.controller.update_settings({"update_remind_after": make_remind_later_timestamp(24)})
+            self._on_banner_remind_later()
+        elif dlg.user_action == UpdateAvailableDialog.ACTION_SKIP:
+            self.update_banner.setVisible(False)
+            self.controller.update_settings({"update_skipped_version": result.latest_version})
 
     def _on_download_update_requested(self) -> None:
-        if self._pending_update_result is None or not self._pending_update_result.update_available:
+        result = self._pending_update_result
+        if result is None or not result.update_available:
+            return
+        dest = self.controller.settings.data_dir / "updates"
+        staged = find_verified_staged_update(result, dest)
+        if staged is not None:
+            self._staged_update_path = staged
+            self._prompt_install_verified_update(staged, result)
             return
         reply = QMessageBox.question(
             self,
             "Download ORBIT AI Update",
-            f"Download ORBIT AI v{self._pending_update_result.latest_version} "
-            f"({self._pending_update_result.asset_name}) and verify its SHA-256 checksum?\n\n"
+            f"Download ORBIT AI v{result.latest_version} "
+            f"({result.asset_name}) and verify its SHA-256 checksum?\n\n"
             "Your API keys, conversations, settings, and databases will be preserved.\n"
             "Nothing will be installed automatically without your approval.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -648,36 +825,114 @@ class MainWindow(QMainWindow):
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
+        self._start_update_download(result, background=False)
+
+    def _start_update_download(self, result: UpdateCheckResult, *, background: bool = False) -> None:
         dest = self.controller.settings.data_dir / "updates"
-        thread = _UpdateDownloadThread(self._pending_update_result, dest)
+        self._is_bg_update_download = background
+        thread = _UpdateDownloadThread(
+            result,
+            dest,
+            allowed_hosts=self._effective_update_allowed_hosts(),
+        )
         self._update_download_thread = thread
-        thread.progress.connect(self.settings_page.set_update_download_progress)
+        thread.progress.connect(self._on_update_download_progress)
         thread.finished_download.connect(self._on_update_download_finished)
+        if background:
+            self._show_update_banner(
+                f"Downloading ORBIT AI v{result.latest_version} in background... 0%",
+                allow_update_now=False,
+            )
         thread.start()
 
+    def _on_update_download_progress(self, pct: int) -> None:
+        self.settings_page.set_update_download_progress(pct)
+        if self._pending_update_result is not None and self.update_banner.isVisible():
+            self.update_banner_label.setText(
+                f"Downloading ORBIT AI v{self._pending_update_result.latest_version} in background... {int(pct)}%"
+            )
+
     def _on_update_download_finished(self, ok: bool, path: object, message: str) -> None:
+        was_bg = self._is_bg_update_download
+        self._is_bg_update_download = False
         self.settings_page.set_update_download_finished(ok, message)
+        result = self._pending_update_result
         if ok and path is not None:
             installer_path = Path(str(path))
-            launch_reply = QMessageBox.question(
-                self,
-                "Update Verified — Install Now?",
-                f"Installer verified with SHA-256 and saved cleanly:\n{installer_path}\n\n"
-                "Your API keys, settings, conversations, and databases will be preserved.\n"
-                "Do you want to launch the installer now (and close ORBIT AI)?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
+            self._staged_update_path = installer_path
+            if result is not None:
+                self._show_update_banner(
+                    f"ORBIT AI v{result.latest_version} is verified and ready — click Update Now to install & restart.",
+                    allow_update_now=True,
+                )
+            if was_bg:
+                # NEVER silently install after background download — notify and wait for explicit approval!
+                if result is not None:
+                    self._notify_native_update(result, ready=True)
+                return
+            self._prompt_install_verified_update(installer_path, result)
+            return
+
+        # Graceful non-interrupting failure handling for interrupted/corrupt downloads
+        self._staged_update_path = None
+        if was_bg and result is not None:
+            self._show_update_banner(
+                f"Background download for v{result.latest_version} did not complete. Click Update Now to retry.",
+                allow_update_now=True,
             )
-            if launch_reply == QMessageBox.StandardButton.Yes and installer_path.is_file() and sys.platform == "win32":
-                try:
-                    os.startfile(str(installer_path))  # type: ignore[attr-defined]
-                    self._quit_from_tray()
-                except OSError as exc:
-                    QMessageBox.warning(
-                        self,
-                        "Could Not Launch Installer",
-                        f"Run the verified installer manually from:\n{installer_path}\n\nDetails: {exc}",
+
+    def _prompt_install_verified_update(
+        self,
+        installer_path: Path,
+        result: UpdateCheckResult | None,
+    ) -> None:
+        if result is not None and find_verified_staged_update(result, installer_path.parent) is None:
+            self._staged_update_path = None
+            QMessageBox.warning(
+                self,
+                "Update Verification Failed",
+                "The downloaded update package failed size or SHA-256 verification and will not be installed.",
+            )
+            return
+
+        launch_reply = QMessageBox.question(
+            self,
+            "Update Verified — Install & Restart Now?",
+            f"Update package verified (exact size + SHA-256):\n{installer_path}\n\n"
+            "ORBIT AI will create a backup, safely close, install with rollback protection, and restart.\n"
+            "Your API keys, SQLite database, settings, and conversations will be preserved.\n\n"
+            "Install and restart now?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if launch_reply == QMessageBox.StandardButton.Yes and installer_path.is_file() and sys.platform == "win32":
+            try:
+                if getattr(sys, "frozen", False) and result is not None:
+                    install_dir = Path(sys.executable).resolve().parent
+                    backup_dir = self.controller.settings.data_dir / "updates" / "backup"
+                    log_file = self.controller.settings.log_dir / "update.log"
+                    script = stage_installer_update_script(
+                        package_path=installer_path,
+                        expected_sha256=result.expected_sha256,
+                        expected_size=result.asset_size,
+                        install_dir=install_dir,
+                        backup_dir=backup_dir,
+                        log_file=log_file,
+                        wait_pid=os.getpid(),
+                        package_type=result.package_type,
+                        restart_after=True,
                     )
+                    if launch_updater_handoff(script):
+                        self._quit_from_tray()
+                        return
+                os.startfile(str(installer_path))  # type: ignore[attr-defined]
+                self._quit_from_tray()
+            except OSError as exc:
+                QMessageBox.warning(
+                    self,
+                    "Could Not Launch Updater",
+                    f"Run the verified package manually from:\n{installer_path}\n\nDetails: {exc}",
+                )
 
     def _refresh_voice_hardware_lists(self) -> None:
         vc = self.controller.voice_controller

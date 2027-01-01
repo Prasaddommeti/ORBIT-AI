@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
@@ -21,6 +22,8 @@ from ui.theme import BRAND_BLACK, BRAND_GOLD, BRAND_PURPLE, BRAND_WHITE, PALETTE
 
 class AboutPageWidget(QWidget):
     """About ORBIT AI page featuring the exact official logo and brand identity."""
+
+    check_updates_requested = Signal()
 
     def __init__(self, assets_dir: Path, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -85,6 +88,12 @@ class AboutPageWidget(QWidget):
             "border-radius: 12px; padding: 5px 16px;"
         )
         hero_layout.addWidget(version_badge, alignment=Qt.AlignmentFlag.AlignCenter)
+
+        self.check_updates_btn = QPushButton("Check for Updates")
+        self.check_updates_btn.setObjectName("PrimaryButton")
+        self.check_updates_btn.clicked.connect(self.check_updates_requested.emit)
+        hero_layout.addWidget(self.check_updates_btn, alignment=Qt.AlignmentFlag.AlignCenter)
+
         layout.addWidget(hero)
 
         # Application Details Card

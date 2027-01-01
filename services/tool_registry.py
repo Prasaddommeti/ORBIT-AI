@@ -340,6 +340,37 @@ class ToolRegistry:
         )
         self.register(
             ToolDefinition(
+                name="execute_command",
+                description=(
+                    "Execute a PowerShell or CMD command with strict confirmation gating, timeout enforcement, "
+                    "and actual stdout/stderr/exit-code output capture. Destructive system commands are blocked."
+                ),
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "command": {"type": "string", "description": "Command text to execute."},
+                        "shell": {
+                            "type": "string",
+                            "enum": ["powershell", "cmd"],
+                            "description": "Shell interpreter (default 'powershell').",
+                        },
+                        "cwd": {"type": "string", "description": "Optional existing working directory."},
+                        "timeout_sec": {
+                            "type": "number",
+                            "minimum": 0.5,
+                            "maximum": 120.0,
+                            "description": "Execution timeout in seconds (default 30.0).",
+                        },
+                    },
+                    "required": ["command"],
+                    "additionalProperties": False,
+                },
+                requires_confirmation=True,
+                handler=self._handle_execute_command,
+            )
+        )
+        self.register(
+            ToolDefinition(
                 name="run_project",
                 description=(
                     "Locate a local project dynamically by name, inspect its package/Python startup config, "
@@ -875,6 +906,9 @@ class ToolRegistry:
         elif name == "run_project":
             if not str(arguments.get("project_name", "")).strip():
                 return False, "run_project requires non-empty 'project_name'."
+        elif name == "execute_command":
+            if not str(arguments.get("command", "")).strip():
+                return False, "execute_command requires non-empty 'command'."
         elif name == "whatsapp_prepare_message":
             if not str(arguments.get("contact_name", "")).strip():
                 return False, "whatsapp_prepare_message requires non-empty 'contact_name'."
@@ -1115,6 +1149,28 @@ class ToolRegistry:
             title=str(args.get("title", "ORBIT Terminal") or "ORBIT Terminal"),
         )
         return ToolExecutionResult(res.success, "open_terminal", res.message, "" if res.success else res.message)
+
+    def _handle_execute_command(self, args: dict[str, Any]) -> ToolExecutionResult:
+        raw_timeout = args.get("timeout_sec", 30.0)
+        try:
+            timeout_sec = max(0.5, min(120.0, float(raw_timeout)))
+        except (TypeError, ValueError):
+            timeout_sec = 30.0
+        res = self.terminal_project.execute_command(
+            command=str(args.get("command", "")),
+            shell=str(args.get("shell", "powershell") or "powershell"),
+            cwd=str(args.get("cwd", "")),
+            timeout_sec=timeout_sec,
+        )
+        details = dict(res.details or {})
+        details.setdefault("automation_state", res.resolved_automation_state.value)
+        return ToolExecutionResult(
+            res.success,
+            "execute_command",
+            res.message,
+            "" if res.success else res.message,
+            details,
+        )
 
     def _handle_run_project(self, args: dict[str, Any]) -> ToolExecutionResult:
         res = self.terminal_project.run_project(project_name=str(args.get("project_name", "")))

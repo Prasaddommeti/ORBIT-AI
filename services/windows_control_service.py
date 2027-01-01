@@ -320,13 +320,21 @@ class AppDiscoveryLauncher:
             / "Programs",
         ]
         for sdir in start_dirs:
-            if self._cancel_event.is_set() or not str(sdir) or not sdir.is_dir():
+            if self._cancel_event.is_set() or not str(sdir):
                 continue
-            for lnk in sdir.rglob("*.lnk"):
-                if self._cancel_event.is_set():
-                    break
-                if lnk.is_file():
-                    _add(AppEntry(lnk.stem.strip(), str(lnk), "lnk", "start_menu"))
+            try:
+                if not sdir.is_dir():
+                    continue
+                for lnk in sdir.rglob("*.lnk"):
+                    if self._cancel_event.is_set():
+                        break
+                    try:
+                        if lnk.is_file():
+                            _add(AppEntry(lnk.stem.strip(), str(lnk), "lnk", "start_menu"))
+                    except OSError:
+                        continue
+            except OSError:
+                continue
 
         return sorted(entries.values(), key=lambda e: e.name.lower())
 

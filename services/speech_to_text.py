@@ -571,7 +571,7 @@ class SpeechToTextService:
         ssl_ctx = self._build_ssl_context()
         req = urllib.request.Request(
             DEFAULT_VOSK_MODEL_URL,
-            headers={"User-Agent": "ORBIT-AI/0.5.1"},
+            headers={"User-Agent": "ORBIT-AI/0.5.3"},
             method="GET",
         )
 

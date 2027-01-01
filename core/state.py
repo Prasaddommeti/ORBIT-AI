@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
+from services.automation_state import AutomationState
+
 
 class AppState(str, Enum):
     """Canonical lifecycle and operational states for ORBIT AI."""

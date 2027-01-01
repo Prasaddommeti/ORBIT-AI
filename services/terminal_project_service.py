@@ -17,8 +17,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from services.automation_state import AutomationState
 from services.logging_service import get_logger
 from services.windows_control_service import SafeFileManager
+
+_BLOCKED_COMMAND_PATTERNS = (
+    re.compile(r"\b(?:format|diskpart|bcdedit|sfc|dism|shutdown|restart-computer|stop-computer)\b", re.I),
+    re.compile(r"\b(?:reg\s+delete|net\s+user|net\s+localgroup)\b", re.I),
+    re.compile(r"\b(?:rm\s+-rf|del\s+/s|rd\s+/s|rmdir\s+/s)\s+[\"']?(?:[a-z]:\\?$|c:\\windows|c:\\program\s*files)", re.I),
+    re.compile(r"\bremove-item\b.*-recurse.*[\"']?(?:[a-z]:\\?$|c:\\windows|c:\\program\s*files)", re.I),
+    re.compile(r"\binvoke-expression\b|\biex\b.*downloadstring", re.I),
+)
 
 _SKIP_SCAN_DIRS = frozenset(
     {
@@ -63,12 +72,20 @@ class ProjectStartupSpec:
 
 @dataclass(frozen=True, slots=True)
 class TerminalActionResult:
-    """Structured result of opening Windows Terminal / PowerShell or launching a project."""
+    """Structured result of opening Windows Terminal / PowerShell, executing a command, or launching a project."""
 
     success: bool
     action: str
     message: str
     details: dict[str, Any] = field(default_factory=dict)
+    automation_state: str = ""
+
+    @property
+    def resolved_automation_state(self) -> AutomationState:
+        raw = str(self.automation_state or self.details.get("automation_state") or "").strip().upper()
+        if raw in {s.value for s in AutomationState}:
+            return AutomationState(raw)
+        return AutomationState.SUCCESS if self.success else AutomationState.FAILED
 
 
 def _find_terminal_executable() -> tuple[str, str] | None:
@@ -193,6 +210,276 @@ class TerminalProjectService:
         self._spawner = process_spawner
         self._cancel_event = threading.Event()
         self._logger = get_logger("terminal_project")
+        self._state_lock = threading.RLock()
+        self._automation_state = AutomationState.IDLE
+
+    @property
+    def automation_state(self) -> AutomationState:
+        """Return canonical automation state: IDLE, EXECUTING, SUCCESS, or FAILED."""
+        with self._state_lock:
+            return self._automation_state
+
+    def _set_automation_state(self, state: AutomationState) -> None:
+        with self._state_lock:
+            self._automation_state = state
+
+    def reset_automation_state(self) -> None:
+        self._set_automation_state(AutomationState.IDLE)
+
+    @staticmethod
+    def _is_blocked_command(command: str) -> str | None:
+        """Return a refusal reason if command matches clearly destructive system patterns."""
+        cleaned = (command or "").strip()
+        if not cleaned:
+            return "Command cannot be empty."
+        for pattern in _BLOCKED_COMMAND_PATTERNS:
+            if pattern.search(cleaned):
+                return f"Blocked potentially destructive command matching safety rule ({pattern.pattern})."
+        return None
+
+    def execute_command(
+        self,
+        command: str,
+        *,
+        shell: str = "powershell",
+        cwd: str = "",
+        timeout_sec: float = 30.0,
+        max_output_chars: int = 8000,
+    ) -> TerminalActionResult:
+        """Execute a PowerShell or CMD command safely, capturing stdout, stderr, exit code, and timeout."""
+        self.reset_cancel()
+        self._set_automation_state(AutomationState.EXECUTING)
+
+        clean_cmd = str(command or "").strip()
+        blocked_reason = self._is_blocked_command(clean_cmd)
+        if blocked_reason:
+            self._set_automation_state(AutomationState.FAILED)
+            return TerminalActionResult(
+                False,
+                "execute_command",
+                blocked_reason,
+                {
+                    "command": clean_cmd,
+                    "shell": shell,
+                    "exit_code": None,
+                    "stdout": "",
+                    "stderr": blocked_reason,
+                    "timed_out": False,
+                    "duration_ms": 0.0,
+                    "action_status": "PERMISSION_DENIED",
+                    "automation_state": AutomationState.FAILED.value,
+                },
+                automation_state=AutomationState.FAILED.value,
+            )
+
+        shell_norm = str(shell or "powershell").strip().lower()
+        if shell_norm not in {"powershell", "pwsh", "cmd"}:
+            self._set_automation_state(AutomationState.FAILED)
+            msg = f"Unsupported shell '{shell}'. Use 'powershell' or 'cmd'."
+            return TerminalActionResult(
+                False,
+                "execute_command",
+                msg,
+                {
+                    "command": clean_cmd,
+                    "shell": shell_norm,
+                    "stdout": "",
+                    "stderr": msg,
+                    "exit_code": None,
+                    "timed_out": False,
+                    "action_status": "ACTION_FAILED",
+                    "automation_state": AutomationState.FAILED.value,
+                },
+                automation_state=AutomationState.FAILED.value,
+            )
+
+        work_dir = Path.cwd()
+        if cwd and str(cwd).strip():
+            raw_cwd = str(cwd).strip()
+            candidate = Path(raw_cwd).expanduser()
+            if not candidate.is_absolute():
+                candidate = Path.home() / raw_cwd
+            try:
+                resolved_cwd = candidate.resolve(strict=False)
+            except OSError as exc:
+                self._set_automation_state(AutomationState.FAILED)
+                return TerminalActionResult(
+                    False,
+                    "execute_command",
+                    f"Invalid working directory '{raw_cwd}': {exc}",
+                    {"command": clean_cmd, "stdout": "", "stderr": str(exc), "exit_code": None, "timed_out": False, "action_status": "ACTION_FAILED", "automation_state": AutomationState.FAILED.value},
+                    automation_state=AutomationState.FAILED.value,
+                )
+            if not resolved_cwd.exists() or not resolved_cwd.is_dir():
+                self._set_automation_state(AutomationState.FAILED)
+                msg = f"Working directory does not exist: '{resolved_cwd}'."
+                return TerminalActionResult(
+                    False,
+                    "execute_command",
+                    msg,
+                    {"command": clean_cmd, "cwd": str(resolved_cwd), "stdout": "", "stderr": msg, "exit_code": None, "timed_out": False, "action_status": "TARGET_NOT_FOUND", "automation_state": AutomationState.FAILED.value},
+                    automation_state=AutomationState.FAILED.value,
+                )
+            work_dir = resolved_cwd
+
+        if shell_norm in {"powershell", "pwsh"}:
+            ps_exe = (
+                shutil.which("pwsh") if shell_norm == "pwsh" else None
+            ) or shutil.which("powershell") or shutil.which("powershell.exe")
+            if not ps_exe:
+                fallback = Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+                ps_exe = str(fallback) if fallback.is_file() else ""
+            if not ps_exe:
+                self._set_automation_state(AutomationState.FAILED)
+                msg = "PowerShell executable was not found on this system."
+                return TerminalActionResult(
+                    False,
+                    "execute_command",
+                    msg,
+                    {"command": clean_cmd, "shell": shell_norm, "stdout": "", "stderr": msg, "exit_code": None, "timed_out": False, "action_status": "APPLICATION_NOT_AVAILABLE", "automation_state": AutomationState.FAILED.value},
+                    automation_state=AutomationState.FAILED.value,
+                )
+            cmd_argv = [
+                ps_exe,
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                clean_cmd,
+            ]
+            shell_label = "powershell"
+        else:
+            cmd_exe = os.environ.get("COMSPEC") or shutil.which("cmd") or "cmd.exe"
+            cmd_argv = [cmd_exe, "/d", "/c", clean_cmd]
+            shell_label = "cmd"
+
+        bounded_timeout = max(0.5, min(120.0, float(timeout_sec)))
+        cap = max(200, min(64000, int(max_output_chars)))
+        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        started = time.perf_counter()
+
+        try:
+            proc = subprocess.Popen(
+                cmd_argv,
+                cwd=str(work_dir),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                shell=False,
+                creationflags=creation_flags,
+            )
+        except Exception as exc:
+            elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
+            self._set_automation_state(AutomationState.FAILED)
+            return TerminalActionResult(
+                False,
+                "execute_command",
+                f"Failed to start {shell_label}: {exc}",
+                {
+                    "command": clean_cmd,
+                    "shell": shell_label,
+                    "cwd": str(work_dir),
+                    "stdout": "",
+                    "stderr": str(exc),
+                    "exit_code": None,
+                    "timed_out": False,
+                    "duration_ms": elapsed_ms,
+                    "action_status": "ACTION_FAILED",
+                    "automation_state": AutomationState.FAILED.value,
+                },
+                automation_state=AutomationState.FAILED.value,
+            )
+
+        timed_out = False
+        try:
+            out_raw, err_raw = proc.communicate(timeout=bounded_timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            proc.kill()
+            try:
+                out_raw, err_raw = proc.communicate(timeout=2.0)
+            except Exception:
+                out_raw, err_raw = "", ""
+        except Exception as exc:
+            proc.kill()
+            elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
+            self._set_automation_state(AutomationState.FAILED)
+            return TerminalActionResult(
+                False,
+                "execute_command",
+                f"Command execution error: {exc}",
+                {
+                    "command": clean_cmd,
+                    "shell": shell_label,
+                    "cwd": str(work_dir),
+                    "stdout": "",
+                    "stderr": str(exc),
+                    "exit_code": proc.returncode,
+                    "timed_out": False,
+                    "duration_ms": elapsed_ms,
+                    "action_status": "ACTION_FAILED",
+                    "automation_state": AutomationState.FAILED.value,
+                },
+                automation_state=AutomationState.FAILED.value,
+            )
+
+        elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
+        stdout_text = (out_raw or "").strip()
+        stderr_text = (err_raw or "").strip()
+        if len(stdout_text) > cap:
+            stdout_text = stdout_text[:cap] + "\n...[truncated]"
+        if len(stderr_text) > cap:
+            stderr_text = stderr_text[:cap] + "\n...[truncated]"
+
+        exit_code = int(proc.returncode) if proc.returncode is not None else -1
+        ok = (not timed_out) and (exit_code == 0)
+        final_state = AutomationState.SUCCESS if ok else AutomationState.FAILED
+        action_status = "SUCCESS_VERIFIED" if ok else "ACTION_FAILED"
+        self._set_automation_state(final_state)
+
+        if timed_out:
+            summary = f"Command timed out after {bounded_timeout:.1f}s ({shell_label})."
+        elif ok:
+            summary = f"Command succeeded (exit code 0, {elapsed_ms:.0f} ms)."
+        else:
+            summary = f"Command failed with exit code {exit_code} ({elapsed_ms:.0f} ms)."
+
+        output_parts = [summary]
+        if stdout_text:
+            output_parts.append(f"STDOUT:\n{stdout_text}")
+        if stderr_text:
+            output_parts.append(f"STDERR:\n{stderr_text}")
+        message = "\n\n".join(output_parts)
+
+        self._logger.info(
+            "execute_command(%s, exit=%s, timed_out=%s, ms=%.1f, state=%s)",
+            shell_label,
+            exit_code,
+            timed_out,
+            elapsed_ms,
+            final_state.value,
+        )
+        return TerminalActionResult(
+            ok,
+            "execute_command",
+            message,
+            {
+                "command": clean_cmd,
+                "shell": shell_label,
+                "cwd": str(work_dir),
+                "stdout": stdout_text,
+                "stderr": stderr_text,
+                "exit_code": exit_code,
+                "timed_out": timed_out,
+                "duration_ms": elapsed_ms,
+                "action_status": action_status,
+                "automation_state": final_state.value,
+            },
+            automation_state=final_state.value,
+        )
 
     def cancel(self) -> None:
         self._cancel_event.set()
@@ -228,7 +515,10 @@ class TerminalProjectService:
             except OSError:
                 return
             for entry in entries:
-                if not entry.is_dir():
+                try:
+                    if not entry.is_dir():
+                        continue
+                except OSError:
                     continue
                 name_low = entry.name.lower()
                 if name_low in _SKIP_SCAN_DIRS or name_low.startswith("."):

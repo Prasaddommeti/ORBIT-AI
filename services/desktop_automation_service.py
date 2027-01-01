@@ -7,14 +7,16 @@ import ctypes.wintypes
 import json
 import os
 import re
+import sys
 import threading
 import time
 import urllib.request
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 from urllib.parse import quote, quote_plus, urlparse
 
+from services.automation_state import AutomationState
 from services.clipboard_service import ClipboardResult, ClipboardSnapshot, WindowsClipboardService
 from services.logging_service import get_logger
 from services.quick_actions_service import QuickActionsService
@@ -88,6 +90,9 @@ ALLOWED_SHORTCUTS = frozenset(
         "win+left",
         "win+right",
         "ctrl+shift+s",
+        "ctrl+shift+v",
+        "ctrl+o",
+        "ctrl+h",
         "ctrl+tab",
         "ctrl+shift+tab",
         "ctrl+1",
@@ -340,6 +345,7 @@ class DesktopActionResult:
     message: str
     details: dict[str, Any] = field(default_factory=dict)
     status: str = ""
+    automation_state: str = ""
 
     @property
     def resolved_status(self) -> ActionStatus:
@@ -355,6 +361,15 @@ class DesktopActionResult:
             except ValueError:
                 pass
         return ActionStatus.SUCCESS_VERIFIED if self.success else ActionStatus.ACTION_FAILED
+
+    @property
+    def resolved_automation_state(self) -> AutomationState:
+        raw = str(self.automation_state or self.details.get("automation_state") or "").strip().upper()
+        if raw in {s.value for s in AutomationState}:
+            return AutomationState(raw)
+        if self.success and self.resolved_status == ActionStatus.SUCCESS_VERIFIED:
+            return AutomationState.SUCCESS
+        return AutomationState.FAILED
 
 
 class DesktopDriverProtocol(Protocol):
@@ -720,6 +735,129 @@ class _INPUT(ctypes.Structure):
     _fields_ = [("type", ctypes.wintypes.DWORD), ("union", _INPUT_UNION)]
 
 
+_WIN32_USER32_CACHE: Any = None
+_WIN32_KERNEL32_CACHE: Any = None
+_WIN32_LOCK = threading.Lock()
+
+
+def _get_user32() -> Any:
+    """Return a Win32 user32 handle with explicit 64-bit-safe argtypes/restype."""
+    global _WIN32_USER32_CACHE
+    if sys.platform != "win32":
+        return ctypes.windll.user32
+    with _WIN32_LOCK:
+        if _WIN32_USER32_CACHE is not None:
+            return _WIN32_USER32_CACHE
+        u = ctypes.WinDLL("user32", use_last_error=True)
+        u.SendInput.argtypes = [ctypes.wintypes.UINT, ctypes.POINTER(_INPUT), ctypes.c_int]
+        u.SendInput.restype = ctypes.wintypes.UINT
+        u.MapVirtualKeyW.argtypes = [ctypes.wintypes.UINT, ctypes.wintypes.UINT]
+        u.MapVirtualKeyW.restype = ctypes.wintypes.UINT
+        u.IsWindow.argtypes = [ctypes.wintypes.HWND]
+        u.IsWindow.restype = ctypes.wintypes.BOOL
+        u.IsWindowVisible.argtypes = [ctypes.wintypes.HWND]
+        u.IsWindowVisible.restype = ctypes.wintypes.BOOL
+        u.IsIconic.argtypes = [ctypes.wintypes.HWND]
+        u.IsIconic.restype = ctypes.wintypes.BOOL
+        u.IsZoomed.argtypes = [ctypes.wintypes.HWND]
+        u.IsZoomed.restype = ctypes.wintypes.BOOL
+        u.GetForegroundWindow.argtypes = []
+        u.GetForegroundWindow.restype = ctypes.wintypes.HWND
+        u.SetForegroundWindow.argtypes = [ctypes.wintypes.HWND]
+        u.SetForegroundWindow.restype = ctypes.wintypes.BOOL
+        u.BringWindowToTop.argtypes = [ctypes.wintypes.HWND]
+        u.BringWindowToTop.restype = ctypes.wintypes.BOOL
+        u.ShowWindow.argtypes = [ctypes.wintypes.HWND, ctypes.c_int]
+        u.ShowWindow.restype = ctypes.wintypes.BOOL
+        u.SetWindowPos.argtypes = [
+            ctypes.wintypes.HWND,
+            ctypes.wintypes.HWND,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.wintypes.UINT,
+        ]
+        u.SetWindowPos.restype = ctypes.wintypes.BOOL
+        u.AllowSetForegroundWindow.argtypes = [ctypes.wintypes.DWORD]
+        u.AllowSetForegroundWindow.restype = ctypes.wintypes.BOOL
+        u.AttachThreadInput.argtypes = [ctypes.wintypes.DWORD, ctypes.wintypes.DWORD, ctypes.wintypes.BOOL]
+        u.AttachThreadInput.restype = ctypes.wintypes.BOOL
+        u.SwitchToThisWindow.argtypes = [ctypes.wintypes.HWND, ctypes.wintypes.BOOL]
+        u.SwitchToThisWindow.restype = None
+        u.GetWindowThreadProcessId.argtypes = [ctypes.wintypes.HWND, ctypes.POINTER(ctypes.wintypes.DWORD)]
+        u.GetWindowThreadProcessId.restype = ctypes.wintypes.DWORD
+        u.GetWindowTextLengthW.argtypes = [ctypes.wintypes.HWND]
+        u.GetWindowTextLengthW.restype = ctypes.c_int
+        u.GetWindowTextW.argtypes = [ctypes.wintypes.HWND, ctypes.wintypes.LPWSTR, ctypes.c_int]
+        u.GetWindowTextW.restype = ctypes.c_int
+        u.GetClassNameW.argtypes = [ctypes.wintypes.HWND, ctypes.wintypes.LPWSTR, ctypes.c_int]
+        u.GetClassNameW.restype = ctypes.c_int
+        u.GetWindowRect.argtypes = [ctypes.wintypes.HWND, ctypes.POINTER(ctypes.wintypes.RECT)]
+        u.GetWindowRect.restype = ctypes.wintypes.BOOL
+        u.GetWindow.argtypes = [ctypes.wintypes.HWND, ctypes.wintypes.UINT]
+        u.GetWindow.restype = ctypes.wintypes.HWND
+        u.GetWindowLongW.argtypes = [ctypes.wintypes.HWND, ctypes.c_int]
+        u.GetWindowLongW.restype = ctypes.c_long
+        u.GetAncestor.argtypes = [ctypes.wintypes.HWND, ctypes.wintypes.UINT]
+        u.GetAncestor.restype = ctypes.wintypes.HWND
+        u.WindowFromPoint.argtypes = [ctypes.wintypes.POINT]
+        u.WindowFromPoint.restype = ctypes.wintypes.HWND
+        u.PostMessageW.argtypes = [
+            ctypes.wintypes.HWND,
+            ctypes.wintypes.UINT,
+            ctypes.wintypes.WPARAM,
+            ctypes.wintypes.LPARAM,
+        ]
+        u.PostMessageW.restype = ctypes.wintypes.BOOL
+        u.FindWindowW.argtypes = [ctypes.wintypes.LPCWSTR, ctypes.wintypes.LPCWSTR]
+        u.FindWindowW.restype = ctypes.wintypes.HWND
+        u.GetSystemMetrics.argtypes = [ctypes.c_int]
+        u.GetSystemMetrics.restype = ctypes.c_int
+        u.GetCursorPos.argtypes = [ctypes.POINTER(ctypes.wintypes.POINT)]
+        u.GetCursorPos.restype = ctypes.wintypes.BOOL
+        u.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+        u.SetCursorPos.restype = ctypes.wintypes.BOOL
+        _WIN32_USER32_CACHE = u
+        return u
+
+
+def _get_kernel32() -> Any:
+    """Return a Win32 kernel32 handle with explicit 64-bit-safe argtypes/restype."""
+    global _WIN32_KERNEL32_CACHE
+    if sys.platform != "win32":
+        return ctypes.windll.kernel32
+    with _WIN32_LOCK:
+        if _WIN32_KERNEL32_CACHE is not None:
+            return _WIN32_KERNEL32_CACHE
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.OpenProcess.argtypes = [ctypes.wintypes.DWORD, ctypes.wintypes.BOOL, ctypes.wintypes.DWORD]
+        k.OpenProcess.restype = ctypes.wintypes.HANDLE
+        k.QueryFullProcessImageNameW.argtypes = [
+            ctypes.wintypes.HANDLE,
+            ctypes.wintypes.DWORD,
+            ctypes.wintypes.LPWSTR,
+            ctypes.POINTER(ctypes.wintypes.DWORD),
+        ]
+        k.QueryFullProcessImageNameW.restype = ctypes.wintypes.BOOL
+        k.CloseHandle.argtypes = [ctypes.wintypes.HANDLE]
+        k.CloseHandle.restype = ctypes.wintypes.BOOL
+        k.GetCurrentThreadId.argtypes = []
+        k.GetCurrentThreadId.restype = ctypes.wintypes.DWORD
+        _WIN32_KERNEL32_CACHE = k
+        return k
+
+
+def _dispatch_inputs(inputs: Any, count: int, context: str = "input") -> int:
+    """Dispatch Win32 SendInput batch and raise OSError with last error if rejected."""
+    user32 = _get_user32()
+    sent = int(user32.SendInput(count, inputs, ctypes.sizeof(_INPUT)))
+    if sent != count:
+        err = ctypes.get_last_error()
+        raise OSError(f"SendInput failed during {context} (sent={sent}/{count}, winerr={err}).")
+    return sent
+
+
 class Win32UIADriver:
     """Real Windows UI Automation + Win32 ctypes desktop interaction backend."""
 
@@ -760,7 +898,7 @@ class Win32UIADriver:
     def _get_process_name_for_pid(pid: int) -> str:
         if pid <= 0:
             return ""
-        kernel32 = ctypes.windll.kernel32
+        kernel32 = _get_kernel32()
         handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
         if not handle:
             return ""
@@ -779,7 +917,7 @@ class Win32UIADriver:
 
     def list_windows(self) -> list[WindowSummary]:
         results: list[WindowSummary] = []
-        user32 = ctypes.windll.user32
+        user32 = _get_user32()
         _GW_OWNER = 4
         _GWL_EXSTYLE = -20
         _WS_EX_TOOLWINDOW = 0x00000080
@@ -841,7 +979,7 @@ class Win32UIADriver:
         return results
 
     def get_active_window_title(self) -> str:
-        user32 = ctypes.windll.user32
+        user32 = _get_user32()
         hwnd = user32.GetForegroundWindow()
         if not hwnd:
             return ""
@@ -861,8 +999,15 @@ class Win32UIADriver:
         proc_low = win.process_name.lower()
         hints = expand_app_process_hints(q)
 
-        # Avoid matching ORBIT AI's own window unless explicitly asked for orbit
-        if "orbit" not in q and ("orbit ai" in title_low or "orbit.exe" == proc_low):
+        # Avoid matching ORBIT AI's own window unless explicitly asked for orbit.
+        # Never ignore real browsers/editors merely because a tab or file title mentions "ORBIT AI"!
+        is_orbit_own_proc = (win.pid > 0 and win.pid == os.getpid()) or proc_low in {"orbit.exe", "orbit-ai.exe"}
+        is_orbit_own_title = (
+            not proc_low
+            and "orbit ai" in title_low
+            and not any(b in title_low for b in ("google chrome", "microsoft edge", "mozilla firefox", "brave", "opera"))
+        )
+        if "orbit" not in q and (is_orbit_own_proc or is_orbit_own_title):
             return 0
 
         if title_low == q:
@@ -956,7 +1101,7 @@ class Win32UIADriver:
             }
             return None
 
-        user32 = ctypes.windll.user32
+        user32 = _get_user32()
         hwnd = int(target.handle)
         if not user32.IsWindow(hwnd):
             self._last_focus_diagnostics = {
@@ -995,7 +1140,7 @@ class Win32UIADriver:
         if int(user32.GetForegroundWindow() or 0) != hwnd:
             method = "AttachThreadInput"
             fg = int(user32.GetForegroundWindow() or 0)
-            cur_tid = ctypes.windll.kernel32.GetCurrentThreadId()
+            cur_tid = _get_kernel32().GetCurrentThreadId()
             fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
             target_tid = user32.GetWindowThreadProcessId(hwnd, None)
             attached_fg = False
@@ -1170,7 +1315,7 @@ class Win32UIADriver:
                 union=_INPUT_UNION(mi=_MOUSEINPUT(abs_x, abs_y, 0, move_flags, 0, ctypes.pointer(extra))),
             )
             self._notify_programmatic_input(max(180.0, step_delay * 1000.0 + 160.0))
-            user32.SendInput(1, (_INPUT * 1)(inp), ctypes.sizeof(_INPUT))
+            _dispatch_inputs((_INPUT * 1)(inp), 1, context="mouse move")
             user32.SetCursorPos(nx, ny)
             if cancel_event is not None:
                 if cancel_event.wait(step_delay):
@@ -1204,7 +1349,7 @@ class Win32UIADriver:
             up = _INPUT(type=_INPUT_MOUSE, union=_INPUT_UNION(mi=_MOUSEINPUT(0, 0, 0, up_flag, 0, ctypes.pointer(extra))))
             arr = (_INPUT * 2)(down, up)
             self._notify_programmatic_input(260.0)
-            user32.SendInput(2, arr, ctypes.sizeof(_INPUT))
+            _dispatch_inputs(arr, 2, context=f"mouse {button} click")
             if count > 1 and idx == 0:
                 time.sleep(0.06)
         time.sleep(0.06)
@@ -1230,7 +1375,7 @@ class Win32UIADriver:
         down = _INPUT(type=_INPUT_MOUSE, union=_INPUT_UNION(mi=_MOUSEINPUT(0, 0, 0, _MOUSEEVENTF_LEFTDOWN, 0, ctypes.pointer(extra))))
         up = _INPUT(type=_INPUT_MOUSE, union=_INPUT_UNION(mi=_MOUSEINPUT(0, 0, 0, _MOUSEEVENTF_LEFTUP, 0, ctypes.pointer(extra))))
         self._notify_programmatic_input(max(350.0, duration_sec * 1000.0 + 250.0))
-        user32.SendInput(1, (_INPUT * 1)(down), ctypes.sizeof(_INPUT))
+        _dispatch_inputs((_INPUT * 1)(down), 1, context="drag start")
         try:
             time.sleep(0.06)
             completed = self.move_mouse_smooth(
@@ -1243,7 +1388,10 @@ class Win32UIADriver:
             time.sleep(0.05)
             return completed
         finally:
-            user32.SendInput(1, (_INPUT * 1)(up), ctypes.sizeof(_INPUT))
+            try:
+                _dispatch_inputs((_INPUT * 1)(up), 1, context="drag release")
+            except OSError:
+                pass
 
     def find_taskbar_or_desktop_target(self, app_label: str) -> tuple[int, int, str] | None:
         """Locate an unobstructed visible Taskbar or Desktop UI target for app_label."""
@@ -1314,42 +1462,49 @@ class Win32UIADriver:
             return None
 
     def send_unicode_text(self, text: str) -> None:
-        user32 = ctypes.windll.user32
+        if not text:
+            return
+        normalized = text.replace("\r\n", "\n").replace("\r", "\n")
         extra = ctypes.c_ulong(0)
-        for ch in text:
+        for ch in normalized:
             if ch == "\n":
                 self.send_shortcut("enter")
                 continue
-            code = ord(ch)
-            down = _INPUT(
-                type=_INPUT_KEYBOARD,
-                union=_INPUT_UNION(ki=_KEYBDINPUT(0, code, _KEYEVENTF_UNICODE, 0, ctypes.pointer(extra))),
-            )
-            up = _INPUT(
-                type=_INPUT_KEYBOARD,
-                union=_INPUT_UNION(
-                    ki=_KEYBDINPUT(0, code, _KEYEVENTF_UNICODE | _KEYEVENTF_KEYUP, 0, ctypes.pointer(extra))
-                ),
-            )
-            arr = (_INPUT * 2)(down, up)
-            self._notify_programmatic_input(220.0)
-            user32.SendInput(2, arr, ctypes.sizeof(_INPUT))
-            time.sleep(0.004)
+            if ch == "\t":
+                self.send_shortcut("tab")
+                continue
+            # Encode to UTF-16LE so astral Unicode characters (emoji, etc.) emit valid surrogate pairs
+            encoded = ch.encode("utf-16-le")
+            for idx in range(0, len(encoded), 2):
+                code = int.from_bytes(encoded[idx : idx + 2], "little")
+                down = _INPUT(
+                    type=_INPUT_KEYBOARD,
+                    union=_INPUT_UNION(ki=_KEYBDINPUT(0, code, _KEYEVENTF_UNICODE, 0, ctypes.pointer(extra))),
+                )
+                up = _INPUT(
+                    type=_INPUT_KEYBOARD,
+                    union=_INPUT_UNION(
+                        ki=_KEYBDINPUT(0, code, _KEYEVENTF_UNICODE | _KEYEVENTF_KEYUP, 0, ctypes.pointer(extra))
+                    ),
+                )
+                arr = (_INPUT * 2)(down, up)
+                self._notify_programmatic_input(220.0)
+                _dispatch_inputs(arr, 2, context=f"unicode typing '{ch}'")
+            time.sleep(0.005)
 
     @staticmethod
     def _send_vk_event(vk: int, *, is_up: bool = False) -> None:
-        user32 = ctypes.windll.user32
+        user32 = _get_user32()
         extra = ctypes.c_ulong(0)
+        scan = int(user32.MapVirtualKeyW(int(vk), 0)) if sys.platform == "win32" else 0
         flags = _KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED_VKS else 0
         if is_up:
             flags |= _KEYEVENTF_KEYUP
         inp = _INPUT(
             type=_INPUT_KEYBOARD,
-            union=_INPUT_UNION(ki=_KEYBDINPUT(int(vk), 0, flags, 0, ctypes.pointer(extra))),
+            union=_INPUT_UNION(ki=_KEYBDINPUT(int(vk), scan, flags, 0, ctypes.pointer(extra))),
         )
-        sent = int(user32.SendInput(1, (_INPUT * 1)(inp), ctypes.sizeof(_INPUT)))
-        if sent != 1:
-            raise OSError(f"SendInput failed for virtual key 0x{vk:02X} (sent={sent}).")
+        _dispatch_inputs((_INPUT * 1)(inp), 1, context=f"virtual key 0x{vk:02X}")
 
     def send_shortcut(
         self,
@@ -1856,7 +2011,21 @@ class Win32UIADriver:
                             and not is_ro
                             and not (f_pid == os.getpid() and "orbit" not in window_query.lower())
                         ):
-                            focused_target = cand_focus
+                            f_type = str(_safe_attr(cand_focus, "ControlTypeName", "")).strip()
+                            f_is_editable = f_type in {"EditControl", "DocumentControl", "ComboBoxControl"}
+                            if not f_is_editable:
+                                try:
+                                    f_is_editable = cand_focus.GetTextPattern() is not None
+                                except Exception:
+                                    f_is_editable = False
+                            if not f_is_editable:
+                                try:
+                                    fvp2 = cand_focus.GetValuePattern()
+                                    f_is_editable = bool(fvp2 is not None and not fvp2.IsReadOnly)
+                                except Exception:
+                                    f_is_editable = False
+                            if f_is_editable:
+                                focused_target = cand_focus
 
                 target = focused_target if (focused_target is not None and (control_name.strip().lower() in {"selected", "selected field", "current field", "focused field"} or not is_browser)) else self._find_best_editable_control(
                     search_root,
@@ -2004,19 +2173,19 @@ class Win32UIADriver:
                 if not verified and is_electron_or_web and not after_text.strip() and len(text) <= 500:
                     try:
                         cb = getattr(self, "_clipboard", None) or WindowsClipboardService()
-                        snap = cb.snapshot()
+                        snap = cb.save_clipboard_snapshot()
                         try:
                             self.send_shortcut("ctrl+a")
                             time.sleep(0.05)
                             self.send_shortcut("ctrl+c")
                             time.sleep(0.08)
-                            cb_ok, cb_val, _ = cb.get_text()
-                            if cb_ok and _text_matches_readback(text, cb_val):
-                                after_text = cb_val
+                            cb_res = cb.get_clipboard_text()
+                            if cb_res.success and _text_matches_readback(text, cb_res.text):
+                                after_text = cb_res.text
                                 verified = True
                             self.send_shortcut("end")
                         finally:
-                            cb.restore(snap)
+                            cb.restore_clipboard_snapshot(snap)
                     except Exception:
                         pass
 
@@ -2343,7 +2512,7 @@ class Win32UIADriver:
                             )
                         ),
                     )
-                    ctypes.windll.user32.SendInput(1, (_INPUT * 1)(evt), ctypes.sizeof(_INPUT))
+                    _dispatch_inputs((_INPUT * 1)(evt), 1, context="mouse wheel scroll")
                     time.sleep(delay_s)
 
             time.sleep(0.14)
@@ -2872,6 +3041,43 @@ class Win32UIADriver:
         except Exception:
             return []
 
+    def get_browser_url(self, window_query: str = "Chrome") -> str:
+        """Read the active browser address bar URL via UI Automation ValuePattern if available."""
+        if uia is None:
+            return ""
+        try:
+            with uia.UIAutomationInitializerInThread():
+                win = self._resolve_window(window_query)
+                if win is None:
+                    return ""
+                win_ctrl = uia.ControlFromHandle(win.handle)
+                if win_ctrl is None:
+                    return ""
+                fallback_url = ""
+                for ctrl in self._iter_controls(win_ctrl, max_depth=16, max_nodes=700):
+                    ctype = str(_safe_attr(ctrl, "ControlTypeName", "")).strip()
+                    if ctype != "EditControl":
+                        continue
+                    name = str(_safe_attr(ctrl, "Name", "")).strip().lower()
+                    aid = str(_safe_attr(ctrl, "AutomationId", "")).strip().lower()
+                    val = ""
+                    try:
+                        vp = ctrl.GetValuePattern()
+                        if vp is not None and vp.Value:
+                            val = str(vp.Value).strip()
+                    except Exception:
+                        continue
+                    if not val:
+                        continue
+                    if "address" in name or "search bar" in name or aid in {"view_1012", "addressfield"}:
+                        return val
+                    if not fallback_url and val.lower().startswith(("http://", "https://", "127.0.0.1", "localhost")):
+                        fallback_url = val
+                return fallback_url
+        except Exception:
+            return ""
+        return ""
+
     def inspect_chrome_tabs(self) -> list[dict[str, Any]]:
         """Enumerate Chrome tabs per browser window using UIA TabItemControl + optional CDP URLs."""
         cdp_tabs = self.inspect_cdp_tabs()
@@ -3006,6 +3212,54 @@ class DesktopAutomationService:
         self._cancel_event = threading.Event()
         self._logger = get_logger("desktop_automation")
         self._target_context = TargetDesktopContext()
+        self._automation_state_lock = threading.RLock()
+        self._automation_state = AutomationState.IDLE
+        self._state_listener: Callable[[str, str], None] | None = None
+
+    @property
+    def automation_state(self) -> AutomationState:
+        """Return canonical automation state: IDLE, EXECUTING, SUCCESS, or FAILED."""
+        with self._automation_state_lock:
+            return self._automation_state
+
+    def set_state_listener(self, listener: Callable[[str, str], None] | None) -> None:
+        """Register an optional listener notified on (state_value, detail) transitions."""
+        with self._automation_state_lock:
+            self._state_listener = listener
+
+    def set_automation_state(self, state: AutomationState, detail: str = "") -> None:
+        """Transition canonical automation state safely and notify optional listener."""
+        with self._automation_state_lock:
+            self._automation_state = state
+            listener = self._state_listener
+        if listener is not None:
+            try:
+                listener(state.value, detail)
+            except Exception:
+                pass
+
+    def reset_automation_state(self) -> None:
+        """Return automation state back to IDLE."""
+        self.set_automation_state(AutomationState.IDLE, "Ready.")
+
+    def _finalize_automation_result(self, result: DesktopActionResult) -> DesktopActionResult:
+        """Attach canonical automation_state (SUCCESS only when verified, else FAILED)."""
+        final_state = (
+            AutomationState.SUCCESS
+            if (result.success and result.resolved_status == ActionStatus.SUCCESS_VERIFIED)
+            else AutomationState.FAILED
+        )
+        self.set_automation_state(final_state, result.message)
+        details = dict(result.details or {})
+        details["automation_state"] = final_state.value
+        return DesktopActionResult(
+            success=result.success,
+            action=result.action,
+            message=result.message,
+            details=details,
+            status=result.status or result.resolved_status.value,
+            automation_state=final_state.value,
+        )
 
     def get_target_context(self) -> TargetDesktopContext:
         """Return the currently pinned external target application/window/tab/element context."""
@@ -3211,14 +3465,17 @@ class DesktopAutomationService:
         timeout_sec: float = 10.0,
     ) -> DesktopActionResult:
         self.reset_cancel()
+        self.set_automation_state(AutomationState.EXECUTING, f"Navigating browser to {url.strip()}...")
         clean_url = url.strip()
         parsed = urlparse(clean_url)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            return DesktopActionResult(
-                False,
-                "navigate",
-                "Only valid http:// or https:// URLs are permitted.",
-                {"browser_opened": False, "website_loaded": False},
+            return self._finalize_automation_result(
+                DesktopActionResult(
+                    False,
+                    "navigate",
+                    "Only valid http:// or https:// URLs are permitted.",
+                    {"browser_opened": False, "website_loaded": False},
+                )
             )
 
         has_visible_mouse = hasattr(self._driver, "mouse_click") and hasattr(self._driver, "find_control_center")
@@ -3282,67 +3539,146 @@ class DesktopAutomationService:
                 },
             )
 
-        host_tokens = [tok for tok in re.split(r"[^a-z0-9]+", parsed.netloc.lower()) if tok not in {"www", "com", "org", "net", "ai", "io"}]
+        raw_host = (parsed.hostname or "").lower()
+        raw_port = str(parsed.port) if parsed.port else ""
+        host_tokens = [
+            tok
+            for tok in re.split(r"[^a-z0-9]+", parsed.netloc.lower())
+            if tok and len(tok) >= 3 and tok not in {"www", "com", "org", "net", "ai", "io"}
+        ]
+        # Preserve exact IP/localhost matching without letting single-digit octets ('0','1') false-match titles
+        if raw_host and raw_host not in host_tokens:
+            host_tokens.append(raw_host)
         loaded_title = ""
+        observed_url = ""
         website_loaded = False
         login_required = False
         connection_error = ""
         direct_fallback_sent = not used_visible_bar
         nav_started_mono = time.monotonic()
         deadline = nav_started_mono + max(0.5, float(timeout_sec))
+        get_url_fn = getattr(self._driver, "get_browser_url", None)
 
         while True:
             if self._cancel_event.is_set():
-                return DesktopActionResult(
-                    False,
-                    "navigate",
-                    f"Cancelled while waiting for {clean_url} to load.",
-                    {"browser_opened": True, "website_loaded": False, "cancelled": True, "url": clean_url, "action_status": ActionStatus.ACTION_FAILED.value},
-                    status=ActionStatus.ACTION_FAILED.value,
+                return self._finalize_automation_result(
+                    DesktopActionResult(
+                        False,
+                        "navigate",
+                        f"Cancelled while waiting for {clean_url} to load.",
+                        {"browser_opened": True, "website_loaded": False, "cancelled": True, "url": clean_url, "action_status": ActionStatus.ACTION_FAILED.value},
+                        status=ActionStatus.ACTION_FAILED.value,
+                    )
                 )
 
+            if callable(get_url_fn):
+                try:
+                    observed_url = str(get_url_fn("Chrome") or "").strip()
+                except Exception:
+                    observed_url = ""
+
+            obs_low = observed_url.lower()
+            if obs_low and not obs_low.startswith(("http://", "https://")):
+                obs_low = f"http://{obs_low}"
+            url_matched = bool(
+                obs_low
+                and raw_host
+                and raw_host in obs_low
+                and (not raw_port or f":{raw_port}" in obs_low)
+            )
+
             windows = self._driver.list_windows()
+            _REAL_BROWSER_PROCS = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe"}
+            browser_wins = [
+                w
+                for w in windows
+                if (
+                    (getattr(w, "process_name", "") or "").lower() in _REAL_BROWSER_PROCS
+                    or (
+                        not (getattr(w, "process_name", "") or "")
+                        and any(b in w.title.lower() for b in ("google chrome", "microsoft edge", "mozilla firefox", "brave", "opera"))
+                    )
+                    or (
+                        not (getattr(w, "process_name", "") or "")
+                        and _is_browser_window(w.title, w.class_name)
+                        and "antigravity" not in w.title.lower()
+                        and "orbit ai" not in w.title.lower()
+                    )
+                )
+            ]
             matched: WindowSummary | None = None
-            for win in windows:
+            for win in browser_wins:
                 low_t = re.sub(r"\s*[-–—]\s*(?:google\s+chrome|microsoft\s+edge)$", "", win.title.lower()).strip()
                 if any(tok in low_t for tok in host_tokens):
                     matched = win
                     break
-            if matched is None:
-                for win in windows:
-                    if _is_browser_window(win.title, win.class_name):
-                        matched = win
-                        break
+            if matched is None and browser_wins:
+                matched = browser_wins[0]
 
             if matched is not None:
                 loaded_title = matched.title
                 low_t = loaded_title.lower()
                 page_title = re.sub(r"\s*[-–—]\s*(?:google\s+chrome|microsoft\s+edge)$", "", low_t).strip()
-                host_matched = any(tok in page_title for tok in host_tokens) if host_tokens else False
+                host_matched = url_matched or (any(tok in page_title for tok in host_tokens) if host_tokens else False)
                 placeholder_page = page_title in {"", "untitled", "new tab", "chrome"} or (
                     page_title == "google" and "google" not in host_tokens
                 )
-                is_settled = host_matched or (not placeholder_page and "loading" not in page_title and "google" not in host_tokens and not any(t in clean_url.lower() for t in ("youtube", "gmail", "chatgpt", "github")))
+                is_local_target = raw_host in {"localhost", "127.0.0.1"}
+                # Always inspect active browser page for network/localhost refusal errors immediately
+                if is_local_target or not placeholder_page:
+                    probe_texts = self._driver.inspect_window_texts(loaded_title)
+                    connection_error = _detect_browser_connection_error(probe_texts, title=loaded_title)
+                    if connection_error:
+                        return self._finalize_automation_result(
+                            DesktopActionResult(
+                                False,
+                                "navigate",
+                                f"Opened Chrome and navigated to {clean_url}, but the page failed to load: {connection_error}",
+                                {
+                                    "browser_opened": True,
+                                    "website_loaded": False,
+                                    "connection_error": True,
+                                    "window_title": loaded_title,
+                                    "observed_url": observed_url,
+                                    "url": clean_url,
+                                    "action_status": ActionStatus.ACTION_FAILED.value,
+                                },
+                                status=ActionStatus.ACTION_FAILED.value,
+                            )
+                        )
+                else:
+                    probe_texts = []
+
+                is_settled = host_matched or (
+                    not placeholder_page
+                    and "loading" not in page_title
+                    and not is_local_target
+                    and "google" not in host_tokens
+                    and not any(t in clean_url.lower() for t in ("youtube", "gmail", "chatgpt", "github"))
+                )
                 if is_settled:
-                    texts = self._driver.inspect_window_texts(loaded_title)
+                    texts = probe_texts if probe_texts else self._driver.inspect_window_texts(loaded_title)
                     connection_error = _detect_browser_connection_error(texts, title=loaded_title)
                     if connection_error:
-                        return DesktopActionResult(
-                            False,
-                            "navigate",
-                            f"Opened Chrome and navigated to {clean_url}, but the page failed to load: {connection_error}",
-                            {
-                                "browser_opened": True,
-                                "website_loaded": False,
-                                "connection_error": True,
-                                "window_title": loaded_title,
-                                "url": clean_url,
-                                "action_status": ActionStatus.ACTION_FAILED.value,
-                            },
-                            status=ActionStatus.ACTION_FAILED.value,
+                        return self._finalize_automation_result(
+                            DesktopActionResult(
+                                False,
+                                "navigate",
+                                f"Opened Chrome and navigated to {clean_url}, but the page failed to load: {connection_error}",
+                                {
+                                    "browser_opened": True,
+                                    "website_loaded": False,
+                                    "connection_error": True,
+                                    "window_title": loaded_title,
+                                    "observed_url": observed_url,
+                                    "url": clean_url,
+                                    "action_status": ActionStatus.ACTION_FAILED.value,
+                                },
+                                status=ActionStatus.ACTION_FAILED.value,
+                            )
                         )
                     login_required = _detect_login_required(texts, title=loaded_title)
-                    if host_matched or login_required or "localhost" in clean_url.lower() or "127.0.0.1" in clean_url.lower():
+                    if host_matched or login_required:
                         website_loaded = True
                         break
 
@@ -3357,35 +3693,41 @@ class DesktopAutomationService:
             if time.monotonic() >= deadline:
                 break
             if self._sleep_cancelable(0.35):
-                return DesktopActionResult(
-                    False,
-                    "navigate",
-                    f"Cancelled while waiting for {clean_url} to load.",
-                    {"browser_opened": True, "website_loaded": False, "cancelled": True, "url": clean_url, "action_status": ActionStatus.ACTION_FAILED.value},
-                    status=ActionStatus.ACTION_FAILED.value,
+                return self._finalize_automation_result(
+                    DesktopActionResult(
+                        False,
+                        "navigate",
+                        f"Cancelled while waiting for {clean_url} to load.",
+                        {"browser_opened": True, "website_loaded": False, "cancelled": True, "url": clean_url, "action_status": ActionStatus.ACTION_FAILED.value},
+                        status=ActionStatus.ACTION_FAILED.value,
+                    )
                 )
 
         stage_msg = (
-            f"Opened Google Chrome and loaded '{loaded_title}'."
+            f"Opened Google Chrome and loaded '{loaded_title}'"
+            + (f" ({observed_url})." if observed_url else ".")
             if website_loaded and loaded_title
             else f"Launched Chrome for {clean_url} (page load not yet verified)."
         )
         if login_required:
             stage_msg += " Website appears to require login/authentication."
         st = ActionStatus.SUCCESS_VERIFIED if website_loaded else ActionStatus.ACTION_SENT_NOT_VERIFIED
-        return DesktopActionResult(
-            True,
-            "navigate",
-            stage_msg,
-            {
-                "browser_opened": True,
-                "website_loaded": website_loaded,
-                "login_required": login_required,
-                "window_title": loaded_title,
-                "url": clean_url,
-                "action_status": st.value,
-            },
-            status=st.value,
+        return self._finalize_automation_result(
+            DesktopActionResult(
+                True,
+                "navigate",
+                stage_msg,
+                {
+                    "browser_opened": True,
+                    "website_loaded": website_loaded,
+                    "login_required": login_required,
+                    "window_title": loaded_title,
+                    "observed_url": observed_url,
+                    "url": clean_url,
+                    "action_status": st.value,
+                },
+                status=st.value,
+            )
         )
 
     def interact(
@@ -3413,6 +3755,7 @@ class DesktopAutomationService:
     ) -> DesktopActionResult:
         self.reset_cancel()
         act = action.strip().lower()
+        self.set_automation_state(AutomationState.EXECUTING, f"Executing desktop action '{act}'...")
         if act == "navigate":
             target_url = url or text
             use_chrome = "edge" not in window_title.lower() and "firefox" not in window_title.lower()
@@ -3611,7 +3954,9 @@ class DesktopAutomationService:
                 last_detail = detail
                 if detail.get("success"):
                     st_ok = str(detail.get("action_status") or ActionStatus.SUCCESS_VERIFIED.value)
-                    return DesktopActionResult(True, "type", str(detail.get("message", "")), detail, status=st_ok)
+                    return self._finalize_automation_result(
+                        DesktopActionResult(True, "type", str(detail.get("message", "")), detail, status=st_ok)
+                    )
 
                 # Stop retrying immediately if we already reached a clear login wall or failed readback after typing
                 if detail.get("login_required") or detail.get("text_entered"):
@@ -3619,31 +3964,37 @@ class DesktopAutomationService:
                         detail.get("action_status")
                         or (ActionStatus.ACTION_SENT_NOT_VERIFIED.value if detail.get("text_entered") else ActionStatus.ACTION_FAILED.value)
                     )
-                    return DesktopActionResult(False, "type", str(detail.get("message", "")), detail, status=st_fail)
+                    return self._finalize_automation_result(
+                        DesktopActionResult(False, "type", str(detail.get("message", "")), detail, status=st_fail)
+                    )
 
                 # If window exists on a stub driver without loading state, only retry if time remains
                 if time.monotonic() >= deadline or not _is_browser_window(effective_win, str(detail.get("window_title", ""))):
                     break
 
                 if self._sleep_cancelable(0.45):
-                    return DesktopActionResult(
-                        False,
-                        "type",
-                        "Typing cancelled by user.",
-                        {"cancelled": True, "sent": False, "action_status": ActionStatus.ACTION_FAILED.value},
-                        status=ActionStatus.ACTION_FAILED.value,
+                    return self._finalize_automation_result(
+                        DesktopActionResult(
+                            False,
+                            "type",
+                            "Typing cancelled by user.",
+                            {"cancelled": True, "sent": False, "action_status": ActionStatus.ACTION_FAILED.value},
+                            status=ActionStatus.ACTION_FAILED.value,
+                        )
                     )
 
             st_final = str(
                 last_detail.get("action_status")
                 or (ActionStatus.ELEMENT_NOT_FOUND.value if last_detail.get("website_loaded", True) else ActionStatus.WINDOW_NOT_ACCESSIBLE.value)
             )
-            return DesktopActionResult(
-                False,
-                "type",
-                str(last_detail.get("message", f"Could not enter text into '{effective_win}'.")),
-                last_detail,
-                status=st_final,
+            return self._finalize_automation_result(
+                DesktopActionResult(
+                    False,
+                    "type",
+                    str(last_detail.get("message", f"Could not enter text into '{effective_win}'.")),
+                    last_detail,
+                    status=st_final,
+                )
             )
 
         if act == "shortcut":
@@ -4291,6 +4642,7 @@ class DesktopAutomationService:
     def launch_application(self, app_name: str, timeout_sec: float = 12.0) -> DesktopActionResult:
         """Activate an existing application if already running; otherwise launch dynamically and verify startup."""
         self.reset_cancel()
+        self.set_automation_state(AutomationState.EXECUTING, f"Launching application '{app_name}'...")
         query = str(app_name or "").strip()
         if not query:
             return DesktopActionResult(False, "launch_application", "Application name cannot be empty.")
@@ -4393,24 +4745,26 @@ class DesktopAutomationService:
             self._update_target_context(activated_win, app_name=query)
             fg_ok = self._verify_window_foreground(query, activated_win)
             st = ActionStatus.SUCCESS_VERIFIED if fg_ok else ActionStatus.ACTION_SENT_NOT_VERIFIED
-            return DesktopActionResult(
-                True,
-                "launch_application",
-                (
-                    f"Opened '{activated_win.title}' and verified it is active."
-                    if fg_ok
-                    else f"Opened '{activated_win.title}', but couldn't confirm it is in the foreground."
-                ),
-                {
-                    "already_running": False,
-                    "launched_new": True,
-                    "window_title": activated_win.title,
-                    "process_name": getattr(activated_win, "process_name", ""),
-                    "foreground_verified": fg_ok,
-                    "target_path": launch_data.get("target", ""),
-                    "action_status": st.value,
-                },
-                status=st.value,
+            return self._finalize_automation_result(
+                DesktopActionResult(
+                    True,
+                    "launch_application",
+                    (
+                        f"Opened '{activated_win.title}' and verified it is active."
+                        if fg_ok
+                        else f"Opened '{activated_win.title}', but couldn't confirm it is in the foreground."
+                    ),
+                    {
+                        "already_running": False,
+                        "launched_new": True,
+                        "window_title": activated_win.title,
+                        "process_name": getattr(activated_win, "process_name", ""),
+                        "foreground_verified": fg_ok,
+                        "target_path": launch_data.get("target", ""),
+                        "action_status": st.value,
+                    },
+                    status=st.value,
+                )
             )
 
         if running_after:
@@ -4875,13 +5229,16 @@ class DesktopAutomationService:
     ) -> DesktopActionResult:
         """Execute an allow-listed keyboard shortcut safely with modifier cleanup, target context, and verification."""
         norm = normalize_shortcut(shortcut)
+        self.set_automation_state(AutomationState.EXECUTING, f"Sending shortcut '{norm or shortcut}'...")
         if not norm or norm not in ALLOWED_SHORTCUTS:
-            return DesktopActionResult(
-                False,
-                "press_shortcut",
-                f"Keyboard shortcut '{shortcut}' is not supported or not in the safe allow-list.",
-                {"failure_stage": "validation", "shortcut": shortcut, "action_status": ActionStatus.ACTION_FAILED.value},
-                status=ActionStatus.ACTION_FAILED.value,
+            return self._finalize_automation_result(
+                DesktopActionResult(
+                    False,
+                    "press_shortcut",
+                    f"Keyboard shortcut '{shortcut}' is not supported or not in the safe allow-list.",
+                    {"failure_stage": "validation", "shortcut": shortcut, "action_status": ActionStatus.ACTION_FAILED.value},
+                    status=ActionStatus.ACTION_FAILED.value,
+                )
             )
 
         is_global = norm.startswith("win") or norm == "alt+tab"
@@ -4959,22 +5316,24 @@ class DesktopAutomationService:
         target_label = win.title if win else (target or "desktop")
         status_code = ActionStatus.SUCCESS_VERIFIED if fg_ok else ActionStatus.ACTION_SENT_NOT_VERIFIED
         self._logger.info("Executed shortcut '%s' targeting '%s' (foreground_verified=%s).", norm, target_label, fg_ok)
-        return DesktopActionResult(
-            fg_ok,
-            "press_shortcut",
-            (
-                f"Pressed shortcut '{norm}' in '{target_label}'."
-                if fg_ok
-                else f"I sent shortcut '{norm}' to '{target_label}', but I couldn't verify foreground focus."
-            ),
-            {
-                "shortcut": norm,
-                "window_title": target_label,
-                "foreground_verified": fg_ok,
-                "executed": True,
-                "action_status": status_code.value,
-            },
-            status=status_code.value,
+        return self._finalize_automation_result(
+            DesktopActionResult(
+                fg_ok,
+                "press_shortcut",
+                (
+                    f"Pressed shortcut '{norm}' in '{target_label}'."
+                    if fg_ok
+                    else f"I sent shortcut '{norm}' to '{target_label}', but I couldn't verify foreground focus."
+                ),
+                {
+                    "shortcut": norm,
+                    "window_title": target_label,
+                    "foreground_verified": fg_ok,
+                    "executed": True,
+                    "action_status": status_code.value,
+                },
+                status=status_code.value,
+            )
         )
 
     def scroll_element(

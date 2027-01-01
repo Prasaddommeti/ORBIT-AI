@@ -883,18 +883,39 @@ class SettingsPageWidget(QWidget):
         layout.setContentsMargins(4, 2, 10, 12)
         layout.setSpacing(14)
 
-        card, c_layout = self._make_card("SOFTWARE UPDATES (GITHUB RELEASES)")
+        card, c_layout = self._make_card("SOFTWARE UPDATES (MANIFEST & GITHUB RELEASES)")
         self._add_info_row(c_layout, "Installed Version", f"v{public_settings.get('version', APP_VERSION)}")
 
         self.auto_check_updates_checkbox = QCheckBox(
-            "Automatically check GitHub Releases for new stable updates in the background"
+            "Automatically check for new stable updates in the background"
         )
         self.auto_check_updates_checkbox.toggled.connect(
             lambda checked: self._emit_update({"auto_check_updates": bool(checked)})
         )
         c_layout.addWidget(self.auto_check_updates_checkbox)
 
-        self.update_status_label = QLabel("Click 'Check for Updates' to check GitHub Releases for a newer version.")
+        self.auto_download_updates_checkbox = QCheckBox(
+            "Download verified updates automatically in the background (never installs without approval)"
+        )
+        self.auto_download_updates_checkbox.toggled.connect(
+            lambda checked: self._emit_update({"auto_download_updates": bool(checked)})
+        )
+        c_layout.addWidget(self.auto_download_updates_checkbox)
+
+        manifest_row = QHBoxLayout()
+        manifest_lbl = QLabel("Update Manifest URL (optional HTTPS):")
+        manifest_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-size: 12px;")
+        self.update_manifest_url_edit = QLineEdit()
+        self.update_manifest_url_edit.setPlaceholderText("https://updates.example.com/orbit-ai/manifest.json")
+        self.update_manifest_url_edit.setText(str(public_settings.get("update_manifest_url", "")))
+        self.update_manifest_url_edit.editingFinished.connect(
+            lambda: self._emit_update({"update_manifest_url": self.update_manifest_url_edit.text().strip()})
+        )
+        manifest_row.addWidget(manifest_lbl)
+        manifest_row.addWidget(self.update_manifest_url_edit, stretch=1)
+        c_layout.addLayout(manifest_row)
+
+        self.update_status_label = QLabel("Click 'Check for Updates' to check for a newer version.")
         self.update_status_label.setObjectName("SecondaryText")
         self.update_status_label.setWordWrap(True)
         c_layout.addWidget(self.update_status_label)
@@ -1168,6 +1189,8 @@ class SettingsPageWidget(QWidget):
             self.animations_checkbox.setChecked(bool(public_settings.get("animations_enabled", True)))
             self.offline_mode_checkbox.setChecked(bool(public_settings.get("offline_mode_only", False)))
             self.auto_check_updates_checkbox.setChecked(bool(public_settings.get("auto_check_updates", True)))
+            self.auto_download_updates_checkbox.setChecked(bool(public_settings.get("auto_download_updates", True)))
+            self.update_manifest_url_edit.setText(str(public_settings.get("update_manifest_url", "")))
 
             self.voice_input_checkbox.setChecked(bool(public_settings.get("voice_input_enabled", True)))
             self.voice_output_checkbox.setChecked(bool(public_settings.get("voice_output_enabled", True)))

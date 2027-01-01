@@ -468,6 +468,12 @@ class AppController:
             self.settings.offline_mode_only = persisted["offline_mode_only"].lower() == "true"
         if "auto_check_updates" in persisted:
             self.settings.auto_check_updates = persisted["auto_check_updates"].lower() == "true"
+        if "auto_download_updates" in persisted:
+            self.settings.auto_download_updates = persisted["auto_download_updates"].lower() == "true"
+        if "update_manifest_url" in persisted:
+            self.settings.update_manifest_url = persisted["update_manifest_url"].strip()
+        if "update_allowed_hosts" in persisted:
+            self.settings.update_allowed_hosts = persisted["update_allowed_hosts"].strip()
         if "update_remind_after" in persisted:
             self.settings.update_remind_after = persisted["update_remind_after"].strip()
         if "update_skipped_version" in persisted:
@@ -746,13 +752,14 @@ class AppController:
                 "windows terminal",
                 "terminal",
                 "powershell",
+                "notepad",
             }:
                 if "antigravity" in target_app or "anti-gravity" in target_app or "anti gravity" in target_app:
                     target_app = "Antigravity"
                 return "app_control", {"action": "activate", "app_name": target_app}
 
         open_app_match = re.match(
-            r"^(?:please\s+)?(?:open|launch|start)\s+(google\s+antigravity|anti[-\s]?gravity|antigravity|microsoft\s+edge|edge|whatsapp(?:\s+desktop)?)$",
+            r"^(?:please\s+)?(?:open|launch|start)\s+(google\s+antigravity|anti[-\s]?gravity|antigravity|microsoft\s+edge|edge|whatsapp(?:\s+desktop)?|notepad)$",
             low,
         )
         if open_app_match:
@@ -760,6 +767,26 @@ class AppController:
             if "antigravity" in target_app or "anti-gravity" in target_app or "anti gravity" in target_app:
                 target_app = "Antigravity"
             return "app_control", {"action": "launch", "app_name": target_app}
+
+        exec_cmd_match = re.match(
+            r"^(?:please\s+)?(?:run|execute)\s+(?:the\s+)?(?:powershell|terminal)\s+(?:command\s+)?[:\-]?\s*(.+)$",
+            stripped_raw,
+            flags=re.I | re.S,
+        )
+        if exec_cmd_match:
+            cmd_body = exec_cmd_match.group(1).strip()
+            if cmd_body:
+                return "execute_command", {"command": cmd_body, "shell": "powershell"}
+
+        exec_generic_match = re.match(
+            r"^(?:please\s+)?execute\s+command\s*[:\-]?\s*(.+)$",
+            stripped_raw,
+            flags=re.I | re.S,
+        )
+        if exec_generic_match:
+            cmd_body = exec_generic_match.group(1).strip()
+            if cmd_body:
+                return "execute_command", {"command": cmd_body, "shell": "powershell"}
 
         slow_scroll_match = re.match(
             r"^(?:please\s+)?scroll\s+(?:slowly\s+(up|down|page\s+up|page\s+down)|(up|down|page\s+up|page\s+down)\s+slowly)$",
@@ -886,9 +913,9 @@ class AppController:
                 "name": "mobile",
             }
 
-        # Type text into selected field or Antigravity
+        # Type text into selected field, Antigravity, or Notepad
         type_sel_m = re.match(
-            r"^(?:please\s+)?type\s+(.+?)\s+(?:into|in)\s+(?:the\s+)?(selected\s+(?:text\s+)?field|focused\s+field|current\s+field|antigravity|mobile\s+(?:number\s+)?field|phone\s+(?:number\s+)?field)$",
+            r"^(?:please\s+)?type\s+(.+?)\s+(?:into|in)\s+(?:the\s+)?(selected\s+(?:text\s+)?field|focused\s+field|current\s+field|antigravity|notepad|mobile\s+(?:number\s+)?field|phone\s+(?:number\s+)?field)$",
             stripped_raw,
             flags=re.I | re.S,
         )
@@ -907,7 +934,12 @@ class AppController:
                     "text": val_to_type,
                     "press_enter": False,
                 }
-            target_w = "Antigravity" if "antigravity" in dest else ""
+            if "antigravity" in dest:
+                target_w = "Antigravity"
+            elif "notepad" in dest:
+                target_w = "Notepad"
+            else:
+                target_w = ""
             ctrl_n = "selected field" if "selected" in dest or "focused" in dest or "current" in dest else ""
             return "desktop_interact", {
                 "window_title": target_w,
@@ -916,6 +948,22 @@ class AppController:
                 "text": raw_val,
                 "press_enter": False,
             }
+
+        type_colon_m = re.match(
+            r"^(?:please\s+)?type(?:\s+text)?\s*:\s*(.+)$",
+            stripped_raw,
+            flags=re.I | re.S,
+        )
+        if type_colon_m:
+            raw_val = type_colon_m.group(1).strip()
+            if raw_val:
+                return "desktop_interact", {
+                    "window_title": "",
+                    "action": "type",
+                    "control_name": "selected field",
+                    "text": raw_val,
+                    "press_enter": False,
+                }
 
         site_match = re.match(
             r"^(?:please\s+)?(?:open|launch|start|go\s+to|visit|navigate\s+to)\s+"
@@ -2724,6 +2772,21 @@ class AppController:
             auto_chk = bool(updates["auto_check_updates"])
             self.settings.auto_check_updates = auto_chk
             self.db_manager.set_setting("auto_check_updates", str(auto_chk).lower())
+
+        if "auto_download_updates" in updates:
+            auto_dl = bool(updates["auto_download_updates"])
+            self.settings.auto_download_updates = auto_dl
+            self.db_manager.set_setting("auto_download_updates", str(auto_dl).lower())
+
+        if "update_manifest_url" in updates:
+            m_url = str(updates["update_manifest_url"] or "").strip()
+            self.settings.update_manifest_url = m_url
+            self.db_manager.set_setting("update_manifest_url", m_url)
+
+        if "update_allowed_hosts" in updates:
+            hosts = str(updates["update_allowed_hosts"] or "").strip()
+            self.settings.update_allowed_hosts = hosts
+            self.db_manager.set_setting("update_allowed_hosts", hosts)
 
         if "update_remind_after" in updates:
             remind_val = str(updates["update_remind_after"] or "").strip()
